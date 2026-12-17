@@ -8,9 +8,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import random
-from typing import Any, Optional
+from datetime import date, datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
+
+from ..exceptions.custom_exceptions import ValidationError
+from .schema import FieldType
+
+if TYPE_CHECKING:
+    from .sheet_manager import SheetManager
 
 _GVIZ_URL = "https://docs.google.com/spreadsheets/d/{id}/gviz/tq"
 
@@ -37,10 +46,8 @@ def _html_error(text: str, status_code: int = 0):
     )
 
 
-def parse_gviz_response(text: str) -> list:
+def parse_gviz_response(text: str) -> List[Dict[str, Any]]:
     """Parse the JSONP-wrapped gviz payload into row dicts keyed by column label."""
-    from ..exceptions.custom_exceptions import ValidationError
-
     if _looks_like_html(text):
         raise _html_error(text)
     start, end = text.find("{"), text.rfind("}")
@@ -74,6 +81,168 @@ def build_gviz_url(
     return f"{_GVIZ_URL.format(id=spreadsheet_id)}?{query}"
 
 
+def format_gviz_literal(value: Any) -> str:
+    """Format one Python value as a safely escaped gviz literal.
+
+    Strings are single-quoted with backslashes and embedded quotes escaped; numbers
+    and booleans use gviz's native literals; date and datetime use typed literals.
+    Unsupported values (including NaN/infinity) raise ValidationError rather than
+    being interpolated into a query.
+    """
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, datetime):
+        text = value.strftime("%Y-%m-%d %H:%M:%S")
+        if value.microsecond:
+            text += f".{value.microsecond // 1000:03d}"
+        return f"datetime '{text}'"
+    if isinstance(value, date):
+        return f"date '{value.isoformat()}'"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValidationError("Cannot use NaN or infinity as a query literal.")
+        # gviz numbers are decimal notation only — expand any exponent repr().
+        return format(Decimal(repr(value)), "f")
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
+    raise ValidationError(
+        f"Unsupported query literal type {type(value).__name__}. "
+        "Use str, int, float, bool, date, datetime, or None."
+    )
+
+
+class QueryBuilder:
+    """Injection-safe, chainable builder for server-side gviz queries.
+
+    Create it with ``db.select(*fields)``. Field names are validated against the
+    schema and translated to column letters; values are never interpolated raw.
+    Repeated ``where()`` calls are ANDed. ``in`` is expanded to ORed equality
+    comparisons because gviz has no IN operator.
+    """
+
+    _OPERATORS = {
+        "=",
+        "!=",
+        "<",
+        "<=",
+        ">",
+        ">=",
+        "contains",
+        "starts_with",
+        "ends_with",
+        "in",
+        "is_null",
+        "is_not_null",
+    }
+    _TEXT_OPERATORS = {
+        "contains": "contains",
+        "starts_with": "starts with",
+        "ends_with": "ends with",
+    }
+
+    def __init__(self, manager: "SheetManager", fields: Tuple[str, ...] = ()):
+        self._manager = manager
+        self._columns = [manager.column(field) for field in fields]
+        self._where: List[str] = []
+        self._order: List[Tuple[str, bool]] = []
+        self._limit: Optional[int] = None
+        self._offset: Optional[int] = None
+
+    @staticmethod
+    def _validate_count(value: Any, name: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValidationError(f"{name} must be a non-negative integer.")
+        return value
+
+    def _literal(self, field: str, value: Any) -> str:
+        """Format one value, coercing date/datetime strings through the schema type."""
+        field_def = self._manager._field_map.get(field)
+        if (
+            field_def is not None
+            and field_def.field_type in (FieldType.DATE, FieldType.DATETIME)
+            and isinstance(value, str)
+        ):
+            value = self._manager.schema._convert_value(value, field_def.field_type)
+        return format_gviz_literal(value)
+
+    def where(self, field: str, op: str, value: Any = None) -> "QueryBuilder":
+        """Add an ANDed WHERE condition and return this builder.
+
+        Operators: =, !=, <, <=, >, >=, contains, starts_with, ends_with, in,
+        is_null and is_not_null. Unknown fields or operators raise ValidationError.
+        """
+        column = self._manager.column(field)
+        if not isinstance(op, str) or op not in self._OPERATORS:
+            raise ValidationError(
+                f"Unknown query operator {op!r}. Use one of: {', '.join(sorted(self._OPERATORS))}."
+            )
+        if op in ("is_null", "is_not_null"):
+            if value is not None:
+                raise ValidationError(f"Operator {op} does not take a value.")
+            condition = f"{column} is {'not ' if op == 'is_not_null' else ''}null"
+        elif op == "in":
+            if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple, set)):
+                raise ValidationError("Operator 'in' expects a non-empty list, tuple or set.")
+            values = list(value)
+            if not values:
+                raise ValidationError("Operator 'in' expects at least one value.")
+            condition = "(" + " OR ".join(self._equality(field, column, v) for v in values) + ")"
+        else:
+            sql_op = self._TEXT_OPERATORS.get(op, op)
+            literal = (
+                format_gviz_literal(str(value))
+                if op in self._TEXT_OPERATORS
+                else self._literal(field, value)
+            )
+            condition = f"{column} {sql_op} {literal}"
+        self._where.append(condition)
+        return self
+
+    def _equality(self, field: str, column: str, value: Any) -> str:
+        return f"{column} = {self._literal(field, value)}"
+
+    def order_by(self, field: str, desc: bool = False) -> "QueryBuilder":
+        """Add an ORDER BY key; ascending unless ``desc=True``."""
+        if not isinstance(desc, bool):
+            raise ValidationError("desc must be a boolean.")
+        self._order.append((self._manager.column(field), desc))
+        return self
+
+    def limit(self, n: int) -> "QueryBuilder":
+        """Limit the result count (0 is allowed)."""
+        self._limit = self._validate_count(n, "limit")
+        return self
+
+    def offset(self, n: int) -> "QueryBuilder":
+        """Skip this many result rows."""
+        self._offset = self._validate_count(n, "offset")
+        return self
+
+    def to_sql(self) -> str:
+        """Render the chain as a gviz query string."""
+        select = "SELECT " + (", ".join(self._columns) if self._columns else "*")
+        parts = [select]
+        if self._where:
+            parts.append("WHERE " + " AND ".join(self._where))
+        if self._order:
+            ordering = ", ".join(column + (" DESC" if desc else "") for column, desc in self._order)
+            parts.append("ORDER BY " + ordering)
+        if self._limit is not None:
+            parts.append(f"LIMIT {self._limit}")
+        if self._offset is not None:
+            parts.append(f"OFFSET {self._offset}")
+        return " ".join(parts)
+
+    async def run(self) -> List[Dict[str, Any]]:
+        """Execute the built query through the manager's server-side query path."""
+        return await self._manager.query(self.to_sql())
+
+
 def _is_rate_limit_response(resp) -> bool:
     if resp.status_code == 429:
         return True
@@ -103,7 +272,7 @@ async def run_gviz_query(
     base_delay: float = 0.5,
     timeout: float = 30,
     session: Any = None,
-) -> list:
+) -> List[Dict[str, Any]]:
     """Execute a gviz query against a spreadsheet tab and return row dicts.
 
     The blocking HTTP call runs off the event loop. Transient network failures and

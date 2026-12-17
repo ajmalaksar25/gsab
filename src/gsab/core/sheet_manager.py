@@ -1,11 +1,14 @@
 import asyncio
+import inspect
 import json
 import logging
 import os
 import re
 import threading
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Union
+from functools import cmp_to_key
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Type, Union
 
 from googleapiclient.discovery import build
 
@@ -22,7 +25,10 @@ from ..utils.encryption import Encryptor
 from ..utils.errors import execute
 from .connection import SheetConnection
 from .policy import AccessPolicy
-from .schema import FieldType, Schema
+from .schema import Field, FieldType, Schema
+
+if TYPE_CHECKING:
+    from .query import QueryBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +116,8 @@ class SheetManager:
         connection: a `SheetConnection` (connected lazily on first use).
         schema: the `Schema` describing the tab.
         encryption_key: Fernet key; required only if the schema has encrypted fields.
+        policy: optional AccessPolicy guardrails.
+        sheet_id: optional existing spreadsheet id to attach immediately.
 
     Example:
         db = SheetManager(connection, schema, encryption_key=key)
@@ -130,17 +138,19 @@ class SheetManager:
         encryption_key: Optional[str] = None,
         *,
         policy: Optional[AccessPolicy] = None,
+        sheet_id: Optional[str] = None,
     ):
         """Initialize sheet manager."""
         self.connection = connection
         self.schema = schema
         self._sheet_id = None
-        self._tab_id_cache: Dict[tuple, int] = {}
+        self._tab_id_cache: Dict[Tuple[str, str], int] = {}
         self._drive_service = None
         self._drive_lock = threading.Lock()
         self.policy = policy or AccessPolicy()
         self._created_ids: set[str] = set()
         self._field_map = {field.name: field for field in self.schema.fields}
+        self.sheet_id = sheet_id
 
         # Initialize encryptor only if we have encrypted fields
         has_encrypted_fields = any(field.encrypted for field in self.schema.fields)
@@ -182,6 +192,42 @@ class SheetManager:
         if not self.connection.is_connected():
             await self.connection.connect()
 
+    async def __aenter__(self) -> "SheetManager":
+        """Connect the underlying connection and return this manager."""
+        await self._ensure_connected()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> bool:
+        """Close connection resources owned by the manager; never deletes sheet data."""
+        closer = getattr(self.connection, "aclose", None)
+        if not callable(closer):
+            closer = getattr(self.connection, "close", None)
+        if callable(closer):
+            result = closer()
+            if inspect.isawaitable(result):
+                await result
+            return False
+
+        # Duck-typed/test connections may not expose close(). Close the persistent
+        # authorized gviz session directly when one is visible.
+        session = getattr(self.connection, "_authorized_session", None)
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+            try:
+                self.connection._authorized_session = None
+            except AttributeError:
+                pass
+        return False
+
     async def create_sheet(self, title: str) -> str:
         """
         Create a new sheet with the defined schema.
@@ -213,9 +259,187 @@ class SheetManager:
         )
         self.sheet_id = result["spreadsheetId"]
         self._created_ids.add(self.sheet_id)
+        sheets = result.get("sheets") or []
+        if sheets:
+            created_tab_id = sheets[0].get("properties", {}).get("sheetId")
+            if created_tab_id is not None:
+                self._tab_id_cache[(self.sheet_id, self.schema.name)] = created_tab_id
         logger.info("Created new sheet with ID: %s", self.sheet_id)
         self.policy.emit({"op": "create_sheet", "sheet_id": self.sheet_id, "title": title})
         return self.sheet_id
+
+    async def create_tab(self) -> int:
+        """Create this schema's tab inside the already-bound spreadsheet.
+
+        Adds a tab named ``schema.name`` with enough columns for the schema, writes the
+        header row, caches the tab's numeric sheetId, and returns that id. The manager
+        must already be bound to a spreadsheet (``sheet_id`` or ``create_sheet()``).
+
+        Raises:
+            ValidationError: no spreadsheet is bound.
+            PolicyError: the policy is read-only.
+            GSABError: the API rejects the tab (for example, a duplicate title).
+        """
+        self._require_sheet()
+        self.policy.ensure_writable("create_tab")
+        await self._ensure_connected()
+        request = {
+            "addSheet": {
+                "properties": {
+                    "title": self.schema.name,
+                    "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
+                }
+            }
+        }
+        result = await execute(
+            self.connection.service.spreadsheets().batchUpdate(
+                spreadsheetId=self.sheet_id, body={"requests": [request]}
+            ),
+            op="create_tab",
+        )
+        properties = (result.get("replies") or [{}])[0].get("addSheet", {}).get("properties", {})
+        tab_id = properties.get("sheetId")
+        if tab_id is not None:
+            self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
+
+        last_col = _col_letter(max(0, len(self.schema.fields) - 1))
+        await execute(
+            self.connection.service.spreadsheets()
+            .values()
+            .update(
+                spreadsheetId=self.sheet_id,
+                range=f"{_quote_tab(self.schema.name)}!A1:{last_col}1",
+                valueInputOption="RAW",
+                body={"values": [[field.name for field in self.schema.fields]]},
+            ),
+            op="create_tab",
+        )
+        if tab_id is None:
+            # Some test doubles and older client responses omit the reply; resolve by title.
+            tab_id = await self._tab_id()
+        logger.info("Created tab %s in sheet %s", self.schema.name, self.sheet_id)
+        self.policy.emit(
+            {
+                "op": "create_tab",
+                "sheet_id": self.sheet_id,
+                "tab": self.schema.name,
+                "tab_id": tab_id,
+            }
+        )
+        return tab_id
+
+    async def ensure_tab(self) -> int:
+        """Return this tab's numeric id, creating it first when it does not exist."""
+        self._require_sheet()
+        self.policy.ensure_writable("create_tab")
+        await self._ensure_connected()
+        try:
+            return await self._tab_id()
+        except NotFoundError:
+            return await self.create_tab()
+
+    @classmethod
+    async def from_sheet(
+        cls,
+        connection: SheetConnection,
+        sheet_id: str,
+        *,
+        tab: Optional[Union[str, int]] = None,
+        policy: Optional[AccessPolicy] = None,
+        encryption_key: Optional[str] = None,
+    ) -> "SheetManager":
+        """Attach to an existing spreadsheet tab, inferring text fields from its header.
+
+        Args:
+            connection: a SheetConnection (connected here when needed).
+            sheet_id: the spreadsheet id to attach.
+            tab: tab title or zero-based tab index; defaults to tab 0.
+            policy: optional AccessPolicy guardrails.
+            encryption_key: Fernet key for schemas with encrypted fields.
+
+        Returns:
+            A bound SheetManager whose schema has one optional STRING field per header cell.
+
+        Raises:
+            ValidationError: the sheet has no usable header row or headers are duplicated.
+            NotFoundError: the spreadsheet or requested tab does not exist.
+            PolicyError: the sheet is outside the policy allowlist.
+        """
+        if not sheet_id:
+            raise ValidationError("from_sheet requires a spreadsheet id.")
+        policy_obj = policy or AccessPolicy()
+        policy_obj.ensure_sheet_allowed(sheet_id)
+        if not connection.is_connected():
+            await connection.connect()
+
+        meta = await execute(
+            connection.service.spreadsheets().get(
+                spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)"
+            ),
+            op="from_sheet",
+        )
+        sheets = meta.get("sheets") or []
+        if not sheets:
+            raise NotFoundError(f"Spreadsheet {sheet_id} has no tabs, or was not found.")
+
+        properties = None
+        if tab is None:
+            properties = sheets[0].get("properties", {})
+        elif isinstance(tab, int) and not isinstance(tab, bool):
+            if 0 <= tab < len(sheets):
+                properties = sheets[tab].get("properties", {})
+        elif isinstance(tab, str):
+            for sheet in sheets:
+                candidate = sheet.get("properties", {})
+                if candidate.get("title") == tab:
+                    properties = candidate
+                    break
+        else:
+            raise ValidationError("tab must be a tab title string, a zero-based index, or None.")
+        if properties is None:
+            available = ", ".join(
+                str(sheet.get("properties", {}).get("title", "?")) for sheet in sheets
+            )
+            raise NotFoundError(
+                f"Tab {tab!r} not found in spreadsheet {sheet_id}. Available tabs: {available}."
+            )
+
+        tab_title = properties.get("title")
+        if not tab_title:
+            raise NotFoundError(f"Spreadsheet {sheet_id} has no readable tab title.")
+        result = await execute(
+            connection.service.spreadsheets()
+            .values()
+            .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab_title)}!1:1"),
+            op="from_sheet",
+        )
+        headers = (result.get("values") or [[]])[0]
+        names = [str(header) for header in headers if header not in (None, "")]
+        if not names:
+            raise ValidationError(
+                f"Tab '{tab_title}' in spreadsheet {sheet_id} has no header row "
+                "to infer a schema from."
+            )
+        if len(names) != len(headers):
+            raise ValidationError(
+                f"Tab '{tab_title}' has a blank header cell; fill or remove it before attaching."
+            )
+        if len(set(names)) != len(names):
+            raise ValidationError(f"Tab '{tab_title}' has duplicate header names.")
+
+        schema = Schema(
+            tab_title, [Field(name, FieldType.STRING, required=False) for name in names]
+        )
+        manager = cls(
+            connection,
+            schema,
+            encryption_key=encryption_key,
+            policy=policy_obj,
+            sheet_id=sheet_id,
+        )
+        if properties.get("sheetId") is not None:
+            manager._tab_id_cache[(sheet_id, tab_title)] = properties["sheetId"]
+        return manager
 
     def _cell(self, field, value: Any) -> Any:
         """Typed cell value for one field — encrypts flagged fields, keeps native types.
@@ -485,30 +709,182 @@ class SheetManager:
             for field in self.schema.fields
         ]
 
-    async def read(self, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _validate_count(value: Any, name: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValidationError(f"{name} must be a non-negative integer.")
+        return value
+
+    def _sort_keys(self, sort: Optional[Union[str, Sequence[str]]]) -> List[Tuple[str, bool]]:
+        """Normalize read() sort input to ``[(field, descending), ...]``."""
+        if sort is None:
+            return []
+        if isinstance(sort, str):
+            raw_keys = [sort]
+        else:
+            try:
+                raw_keys = list(sort)
+            except TypeError as e:
+                raise ValidationError(
+                    "sort must be a field name or a sequence of field names."
+                ) from e
+        keys = []
+        for item in raw_keys:
+            if not isinstance(item, str) or not item:
+                raise ValidationError("sort keys must be non-empty field-name strings.")
+            descending = item.startswith("-")
+            name = item[1:] if descending else item
+            if not name:
+                raise ValidationError("sort key '-' does not name a field.")
+            if name not in self._field_map:
+                raise ValidationError(
+                    f"Unknown sort field '{name}'. Fields: {', '.join(self._field_map)}."
+                )
+            keys.append((name, descending))
+        return keys
+
+    def _projection(self, fields: Optional[Union[str, Sequence[str]]]) -> Optional[List[str]]:
+        """Normalize and validate the optional read() field projection."""
+        if fields is None:
+            return None
+        if isinstance(fields, str):
+            projection = [fields]
+        else:
+            try:
+                projection = list(fields)
+            except TypeError as e:
+                raise ValidationError(
+                    "fields must be a field name or a sequence of field names."
+                ) from e
+        for name in projection:
+            if not isinstance(name, str) or name not in self._field_map:
+                raise ValidationError(
+                    f"Unknown field '{name}' in fields. Fields: {', '.join(self._field_map)}."
+                )
+        return projection
+
+    @staticmethod
+    def _compare_scalar(left: Any, right: Any) -> int:
+        try:
+            return (left > right) - (left < right)
+        except TypeError:
+            left_text, right_text = str(left), str(right)
+            return (left_text > right_text) - (left_text < right_text)
+
+    def _sort_records(self, records: List[Dict[str, Any]], keys: List[Tuple[str, bool]]) -> None:
+        """Stable multi-key sort; None values always sort last, even descending."""
+
+        def compare(left: Dict[str, Any], right: Dict[str, Any]) -> int:
+            for name, descending in keys:
+                left_value = left.get(name)
+                right_value = right.get(name)
+                if left_value is None or right_value is None:
+                    if left_value is None and right_value is None:
+                        continue
+                    return 1 if left_value is None else -1
+                result = self._compare_scalar(left_value, right_value)
+                if result:
+                    return -result if descending else result
+            return 0
+
+        records.sort(key=cmp_to_key(compare))
+
+    async def read(
+        self,
+        filters: Optional[Dict[str, Any]] = None,
+        *,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        sort: Optional[Union[str, Sequence[str]]] = None,
+        fields: Optional[Union[str, Sequence[str]]] = None,
+    ) -> List[Dict[str, Any]]:
         """Read records matching the filters, as dicts keyed by field name.
 
         Filtering happens in Python (every row is fetched). For server-side
-        filtering/sorting/aggregation use `query()` instead.
+        filtering/sorting/aggregation use `query()` or `select()` instead.
 
         Args:
             filters: optional ``{field: value}`` (equality) or ``{field: {op: value}}``.
                 Operators: ``$eq $ne $gt $gte $lt $lte $in $nin $contains $regex``.
                 Omit to read every row.
+            limit: maximum rows to return; ``0`` returns an empty list.
+            offset: rows to skip after filtering and sorting.
+            sort: a field name (prefix with ``-`` for descending) or a sequence of
+                such keys. None values sort last in either direction.
+            fields: optional field name(s) to project in the returned dicts.
 
         Returns:
             A list of dicts, one per matching row, with values in their schema
             types (encrypted fields are decrypted).
 
         Raises:
-            ValidationError: no sheet is bound (call `create_sheet()` first).
+            ValidationError: no sheet is bound, pagination is negative, or sort/fields
+                names an unknown field.
             GSABError: on an API failure (NotFoundError, PermissionDeniedError, …).
         """
-        records = await self._read_indexed(filters)
-        for record in records:
-            record.pop("_row_index", None)
+        if limit is not None:
+            self._validate_count(limit, "limit")
+        self._validate_count(offset, "offset")
+        sort_keys = self._sort_keys(sort)
+        projection = self._projection(fields)
+        self._require_sheet()
+        if limit == 0:
+            records = []
+        else:
+            records = await self._read_indexed(filters)
+            for record in records:
+                record.pop("_row_index", None)
+        if sort_keys:
+            self._sort_records(records, sort_keys)
+        if offset:
+            records = records[offset:]
+        if limit is not None:
+            records = records[:limit]
+        if projection is not None:
+            records = [{name: record.get(name) for name in projection} for record in records]
         self.policy.emit({"op": "read", "sheet_id": self.sheet_id, "count": len(records)})
         return records
+
+    async def get(self, key_value: Any, *, key: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Return one row by primary key (or an explicit key field), else None."""
+        key = key or self.schema.primary_key
+        if not key:
+            raise ValidationError(
+                "get() needs a key. Declare one with Field(..., primary_key=True), "
+                "or pass key='<field>'."
+            )
+        field = self._field_map.get(key)
+        if field is None:
+            raise ValidationError(
+                f"Unknown key field '{key}'. Fields: {', '.join(self._field_map)}."
+            )
+        typed = key_value
+        if key_value is not None:
+            typed = self.schema._convert_value(key_value, field.field_type)
+        rows = await self.read({key: typed}, limit=1)
+        return rows[0] if rows else None
+
+    async def find_one(self, filters: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Return the first row matching the filters, else None."""
+        rows = await self.read(filters, limit=1)
+        return rows[0] if rows else None
+
+    async def count(self, filters: Optional[Dict[str, Any]] = None) -> int:
+        """Count rows matching the optional filters."""
+        rows = await self._read_indexed(filters)
+        count = len(rows)
+        self.policy.emit({"op": "count", "sheet_id": self.sheet_id, "count": count})
+        return count
+
+    def select(self, *fields: str) -> "QueryBuilder":
+        """Start an injection-safe server-side query for the selected fields.
+
+        Chain ``.where()``, ``.order_by()``, ``.limit()``, ``.offset()``, then inspect
+        with ``.to_sql()`` or execute with ``await .run()``. With no fields, selects all.
+        """
+        from .query import QueryBuilder
+
+        return QueryBuilder(self, fields)
 
     def _row_key(self, record: Dict[str, Any], key: Optional[str]) -> Any:
         """Identity for diffing in `watch()`: the key field, else the whole row."""
@@ -691,6 +1067,7 @@ class SheetManager:
         cache_key = (self.sheet_id, self.schema.name)
         if cache_key in self._tab_id_cache:
             return self._tab_id_cache[cache_key]
+        await self._ensure_connected()
         meta = await execute(
             self.connection.service.spreadsheets().get(
                 spreadsheetId=self.sheet_id, fields="sheets.properties(sheetId,title)"
@@ -1079,13 +1456,25 @@ class SheetManager:
 
     @property
     def csv_url(self) -> str:
-        """CSV-export URL for this spreadsheet's first tab.
+        """CSV-export URL for this tab when its numeric id is already known.
 
-        Anyone can fetch it once you call ``share()`` (otherwise it needs an
-        authenticated request) — handy for embedding or ``pandas.read_csv(db.csv_url)``.
+        A property cannot perform the metadata lookup needed to discover the tab id, so
+        this includes ``gid`` only when the id is cached (after create_tab, from_sheet,
+        a delete/chart operation, or get_csv_url). Use ``await get_csv_url()`` to always
+        resolve the exact tab first. Anyone can fetch the URL once you call ``share()``.
         """
         self._require_sheet()
-        return f"https://docs.google.com/spreadsheets/d/{self.sheet_id}/export?format=csv"
+        url = f"https://docs.google.com/spreadsheets/d/{self.sheet_id}/export?format=csv"
+        tab_id = self._tab_id_cache.get((self.sheet_id, self.schema.name))
+        if tab_id is not None:
+            url += f"&gid={tab_id}"
+        return url
+
+    async def get_csv_url(self) -> str:
+        """Resolve this tab's numeric id and return its exact CSV-export URL."""
+        self._require_sheet()
+        await self._tab_id()
+        return self.csv_url
 
     async def share(self, *, role: Optional[str] = None) -> str:
         """Make this spreadsheet accessible to anyone with the link; return its URL.

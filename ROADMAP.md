@@ -85,11 +85,24 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
 - Guidance: treat GSAB as an append-friendly, last-write-wins store. For write-heavy or
   strongly-consistent needs, put a queue in front or use a real database.
 
-## Next — Beta / Planned
+## Beta / Planned
 
+- **Multi-tab management** *(Beta)* — attach with `SheetManager(..., sheet_id=...)`, infer a
+  schema with `SheetManager.from_sheet()`, add missing tabs with `create_tab()` /
+  `ensure_tab()`, and export the exact tab with `get_csv_url()` (`gid=...`). Async context
+  management connects on entry and closes cached transport resources on exit.
+- **Typed schema builders** *(Beta)* — `Schema.from_dataclass()` and
+  `Schema.from_pydantic()` map typed models (including defaults, `Optional`, uniqueness,
+  encryption and common Pydantic constraints) without making pydantic a dependency.
+- **Ergonomic reads + a safe parameterized query builder** *(Beta)* — `read()` gains
+  `limit`/`offset`/`sort`/`fields`; `get()`, `find_one()` and `count()` cover common lookups;
+  `select()` builds injection-safe gviz queries with escaped literals.
+- **Pipe-friendly CLI** *(Beta)* — `gsab auth status --json` and `gsab doctor --json` emit
+  machine-readable JSON for `jq` and scripts. Broader JSON input/stdin import remains planned.
+- **PEP 561 typing** *(Beta)* — the wheel ships `py.typed` and the new public APIs carry
+  inline annotations for type checkers.
 - **Rate-aware batching / pooling** — saturate the ~300 req/min budget safely (shared auth +
   reusable clients + a batching layer), not persistent DB connections. *(Planned)*
-- **Pipe-friendly CLI** — JSON in/out so `gsab ... | jq` and stdin import work. *(Planned)*
 
 ## Experimental (shipped early, flagged in docs)
 

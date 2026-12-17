@@ -71,3 +71,12 @@ class SheetConnection:
     def is_connected(self) -> bool:
         """Return True once the service has been built."""
         return self.service is not None
+
+    async def close(self) -> None:
+        """Close cached transport resources without deleting or altering any sheet data."""
+        session = self._authorized_session
+        self._authorized_session = None
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                await asyncio.to_thread(close)

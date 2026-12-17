@@ -48,6 +48,7 @@ __version__ = "0.10.0"
 from .auth import login, logout, resolve_credentials, status
 from .core.connection import SheetConnection
 from .core.policy import AccessPolicy
+from .core.query import QueryBuilder
 from .core.schema import Field, FieldType, Schema, ValidationRule
 from .core.sheet_manager import SheetManager
 from .exceptions import (
@@ -70,6 +71,7 @@ __all__ = [
     "Field",
     "FieldType",
     "ValidationRule",
+    "QueryBuilder",
     "SheetManager",
     "AccessPolicy",
     "resolve_credentials",
