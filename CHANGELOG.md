@@ -1,7 +1,26 @@
 # Changelog
 
 All notable changes to GSAB are documented here. This project follows [Semantic Versioning](https://semver.org).
-Tagged releases (`vX.Y.Z`) publish to PyPI automatically.
+Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatically.
+
+## [0.11.0] — 2026-12-18
+
+Correctness hardening, true non-blocking async, API efficiency, multi-tab support, and a typed query builder.
+
+### Added
+- **Multi-tab management** — `SheetManager(..., sheet_id=...)`, `async with SheetManager(...)`, `create_tab()`, `ensure_tab()`, `get_csv_url()` (with `&gid=`), and `SheetManager.from_sheet()` schema inference.
+- **Query ergonomics** — `select()` fluent `QueryBuilder` (compiling to GViz SQL with ISO date text predicates by default and `native_dates=True` opt-in), `read(limit=, offset=, sort=, fields=)`, `get()`, `find_one()`, and `count()`.
+- **Schema interop** — `Schema.from_dataclass()` and `Schema.from_pydantic()` (including strict `gt`/`lt` validation rules), plus `py.typed` PEP 561 marker.
+- **CLI diagnostics** — `--json` output on `gsab auth status` and `gsab doctor`, plus service-account and ADC support in `doctor --live`.
+
+### Changed
+- **True non-blocking async** — `execute()` runs Google API calls off the event loop via `asyncio.to_thread` with per-call `AuthorizedHttp`, jittered exponential backoff honoring `Retry-After` and `403` rate limits, and `idempotent=False` protection so non-idempotent writes never replay on `IncompleteRead`/5xx.
+- **API efficiency** — cached `_tab_id()` with narrow `fields` mask (refreshed on `delete()`), `values().batchUpdate` (`RAW`) for multi-cell updates, base-26 column conversion for >26 columns, and proper A1 tab quoting.
+- **Packaging** — dropped stale `requirements.txt`, declared `requests`, pinned `mcp<2.0.0`, and excluded demo video binaries from the sdist.
+
+### Fixed
+- **Data fidelity & validation** — fixed `BOOLEAN` `"FALSE"` evaluating to `True` (`UNFORMATTED_VALUE`), empty cells returning `None`, strict `INTEGER`/`DATE`/`DATETIME` (`Z`) and `re.fullmatch` pattern checks, fail-fast `EncryptionError` with encrypted date round-trips, `update()`/`bulk_upsert()` validation and uniqueness checks (including `default`/`default_factory`), empty-filter guards on `update()`/`delete()`, `bulk_upsert()` ordering (updates before appends), and numeric header normalization.
+- **Security & reliability** — closed `AccessPolicy` and MCP bypasses, removed `logging.basicConfig()` at import time, atomic `0600` token writes, explicit missing `service_account_file` errors, scope verification, pandas `NaN`/nullable dtype handling in `gsab import`, and in-place TUI policy reload.
 
 ## [0.10.0] — 2026-07-02
 

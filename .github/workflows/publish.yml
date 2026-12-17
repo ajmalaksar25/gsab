@@ -53,3 +53,35 @@ jobs:
         run: pipx run build
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+            exit 0
+          fi
+          VERSION="${TAG#v}"
+          python3 - "$VERSION" > release-notes.md <<'PY'
+          import re, sys
+          from pathlib import Path
+          version = sys.argv[1]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(version)}\].*?\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          if m:
+              print(m.group(1).strip())
+          PY
+          if [ -s release-notes.md ]; then
+            gh release create "$TAG" --title "GSAB $VERSION" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "GSAB $VERSION" --generate-notes
+          fi
