@@ -33,9 +33,12 @@ app.add_typer(auth_app, name="auth")
 
 
 @app.callback()
-def _root() -> None:
+def _root(ctx: typer.Context) -> None:
     """Google Sheets as a Backend - auth and manage your sheets from the terminal."""
     # Quiet, cached (once/day), opt-out-able "a newer gsab is available" notice → stderr.
+    # MCP stdio must stay protocol-clean, so `gsab mcp` never emits even that one line.
+    if ctx.invoked_subcommand == "mcp":
+        return
     from ..utils.update_check import notify_if_outdated
 
     notify_if_outdated()
@@ -122,7 +125,7 @@ def auth_login(
         help="DIY: request access to ALL your existing sheets (broader, sensitive scope). "
         "Default: only the sheets GSAB creates.",
     ),
-    client_secrets: str = typer.Option(
+    client_secrets: Optional[str] = typer.Option(
         None, "--client-secrets", "-c", help="DIY: path to your own OAuth client-secrets JSON."
     ),
     no_browser: bool = typer.Option(
@@ -283,31 +286,73 @@ def doctor(
     live: bool = typer.Option(
         False, "--live", help="Also do a real create/write/read/delete round-trip."
     ),
+    as_json: bool = typer.Option(False, "--json", help="Output raw JSON for jq/scripting."),
 ) -> None:
     """Check your GSAB setup — and with --live, prove it end to end."""
     import sys
 
-    typer.echo(f"gsab {__version__}  ·  Python {sys.version.split()[0]}")
+    python_version = sys.version.split()[0]
     info = _status()
-    authed = bool(info["logged_in"] and info["valid"])
-    _check("authenticated", authed, info.get("storage", "") if authed else "run `gsab auth login`")
-    _check("OAuth client available", bool(info["client_secrets"]))
+    oauth_ok = bool(info["logged_in"] and info["valid"])
+    if oauth_ok:
+        credential_source = "oauth"
+    elif info.get("service_account"):
+        credential_source = "service account"
+    elif info.get("adc_available"):
+        credential_source = "gcloud ADC"
+    else:
+        credential_source = ""
+    authed = bool(credential_source)
+    auth_detail = (
+        credential_source if authed else "run `gsab auth login` (or configure ADC/service account)"
+    )
     try:
         import pandas  # noqa: F401
 
-        _check("pandas extra", True)
+        pandas_available = True
+        pandas_detail = ""
     except ImportError:
-        _check("pandas extra", False, 'optional: pip install "gsab[pandas]"')
+        pandas_available = False
+        pandas_detail = 'optional: pip install "gsab[pandas]"'
+
+    report = {
+        "version": __version__,
+        "python": python_version,
+        "authenticated": authed,
+        "credential_source": credential_source or None,
+        "checks": {
+            "authenticated": {"ok": authed, "detail": auth_detail},
+            "oauth_client_available": {
+                "ok": bool(info["client_secrets"]),
+                "detail": info["client_secrets"] or "",
+            },
+            "pandas_extra": {"ok": pandas_available, "detail": pandas_detail},
+        },
+        "live": None,
+    }
+
+    if not as_json:
+        typer.echo(f"gsab {__version__}  ·  Python {python_version}")
+        _check("authenticated", authed, auth_detail)
+        _check("OAuth client available", bool(info["client_secrets"]))
+        _check("pandas extra", pandas_available, pandas_detail)
 
     if not live:
-        typer.echo("\nRun `gsab doctor --live` for a real read/write round-trip.")
+        if as_json:
+            typer.echo(json.dumps(report, indent=2))
+        else:
+            typer.echo("\nRun `gsab doctor --live` for a real read/write round-trip.")
         return
     if not authed:
-        typer.secho(
-            "Cannot run --live: not authenticated. Run `gsab auth login`.",
-            fg=typer.colors.RED,
-            err=True,
+        message = (
+            "Cannot run --live: no Google credentials found. Run `gsab auth login`, "
+            "configure gcloud ADC, or set GSAB_SERVICE_ACCOUNT."
         )
+        if as_json:
+            report["live"] = {"ok": False, "error": message}
+            typer.echo(json.dumps(report, indent=2))
+        else:
+            typer.secho(message, fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
 
     import asyncio
@@ -333,17 +378,34 @@ def doctor(
                 ("server-side query", len(await db.query("SELECT A WHERE A = 1")) == 1, "")
             )
         finally:
-            await db.delete_sheet()
-            steps.append(("cleanup", True, ""))
+            if db.sheet_id:
+                await db.delete_sheet()
+                steps.append(("cleanup", True, ""))
         return steps
 
-    typer.echo("\nLive round-trip:")
+    if not as_json:
+        typer.echo("\nLive round-trip:")
     try:
-        for label, good, detail in asyncio.run(roundtrip()):
-            _check(label, good, detail)
+        steps = asyncio.run(roundtrip())
     except GSABError as e:
-        typer.secho(f"Live check failed: {e}", fg=typer.colors.RED, err=True)
+        if as_json:
+            report["live"] = {"ok": False, "error": str(e)}
+            typer.echo(json.dumps(report, indent=2))
+        else:
+            typer.secho(f"Live check failed: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None
+
+    report["live"] = {
+        "ok": all(good for _, good, _ in steps),
+        "steps": [
+            {"name": label, "ok": bool(good), "detail": detail} for label, good, detail in steps
+        ],
+    }
+    if as_json:
+        typer.echo(json.dumps(report, indent=2))
+        return
+    for label, good, detail in steps:
+        _check(label, good, detail)
     typer.secho("\nAll good — GSAB can read and write your Google Sheets.", fg=typer.colors.GREEN)
 
 
@@ -388,7 +450,9 @@ def init(
 @app.command("import")
 def import_csv(
     csv: str = typer.Argument(..., help="Path to the CSV file."),
-    title: str = typer.Option(None, "--title", help="Spreadsheet title (default: the CSV name)."),
+    title: Optional[str] = typer.Option(
+        None, "--title", help="Spreadsheet title (default: the CSV name)."
+    ),
 ) -> None:
     """Load a CSV into a new sheet, inferring a schema. Needs the pandas extra."""
     try:
@@ -411,10 +475,11 @@ def import_csv(
         "float64": FieldType.FLOAT,
         "float32": FieldType.FLOAT,
         "bool": FieldType.BOOLEAN,
+        "boolean": FieldType.BOOLEAN,
     }
     fields = []
     for col in df.columns:
-        dt = str(df[col].dtype)
+        dt = str(df[col].dtype).lower()
         ftype = FieldType.DATETIME if "datetime" in dt else dtype_map.get(dt, FieldType.STRING)
         fields.append(Field(str(col), ftype, required=False))
     tab = re.sub(r"[^A-Za-z0-9_]+", "_", src.stem) or "data"
@@ -428,7 +493,9 @@ def import_csv(
     async def run() -> tuple:
         db = SheetManager(SheetConnection(), schema)
         sid = await db.create_sheet(title or src.stem)
-        clean = df.where(pd.notnull(df), None)  # NaN -> empty cell
+        # astype(object) first keeps pandas from coercing None back to NaN/NaT in float
+        # and nullable dtypes (Int64, Float64, boolean, string); blanks become empty cells.
+        clean = df.astype(object).where(pd.notnull(df), None)
         return sid, await db.from_dataframe(clean)
 
     try:
@@ -458,13 +525,17 @@ def cookbook_list() -> None:
 @cookbook_app.command("show")
 def cookbook_show(
     name: str = typer.Argument(..., help="Recipe name (see `gsab cookbook list`)."),
-    out: str = typer.Option(
+    out: Optional[str] = typer.Option(
         None, "--out", "-o", help="Write the recipe to a file instead of printing."
     ),
 ) -> None:
     """Print a recipe, or write it to a file with --out."""
-    f = _pkg_dir("cookbook") / f"{name}.py"
-    if not f.exists():
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        typer.secho(f"No recipe '{name}'. Try `gsab cookbook list`.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+    cookbook_dir = _pkg_dir("cookbook").resolve()
+    f = (cookbook_dir / f"{name}.py").resolve()
+    if cookbook_dir not in f.parents or not f.exists():
         typer.secho(f"No recipe '{name}'. Try `gsab cookbook list`.", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
     text = f.read_text(encoding="utf-8")

@@ -22,12 +22,27 @@ OPERATIONS = [
     "delete",
     "share",
     "create_sheet",
+    "chart",
+    "rename_sheet",
+    "unshare",
+    "delete_sheet",
 ]
 
 # Ops that mutate — gated by ``read_only``. Mirrors ``ensure_writable`` in SheetManager.
-WRITE_OPS = {"insert", "upsert", "update", "delete", "share", "create_sheet"}
+WRITE_OPS = {
+    "insert",
+    "upsert",
+    "update",
+    "delete",
+    "share",
+    "create_sheet",
+    "chart",
+    "rename_sheet",
+    "unshare",
+    "delete_sheet",
+}
 # Ops gated by ``confirm_destructive`` (need ``confirm=True``).
-DESTRUCTIVE_OPS = {"delete"}
+DESTRUCTIVE_OPS = {"delete", "delete_sheet"}
 
 
 def probe(

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -48,7 +49,14 @@ def _scopes(scopes: Optional[Sequence[str]]) -> list:
 
 
 def _service_account_file(explicit: Optional[str] = None) -> Optional[str]:
-    path = explicit or os.getenv(ENV_SERVICE_ACCOUNT) or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+    if explicit:
+        if not Path(explicit).exists():
+            raise AuthError(
+                f"Service-account file not found: {explicit}. Check the path, or omit it "
+                "to use cached OAuth / gcloud ADC credentials instead."
+            )
+        return explicit
+    path = os.getenv(ENV_SERVICE_ACCOUNT) or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
     return path if path and Path(path).exists() else None
 
 
@@ -95,7 +103,7 @@ def _keyring():
 
 
 def _save(creds: Credentials) -> None:
-    """Store the token in the OS keychain when available, else a 0600 file."""
+    """Store the token in the OS keychain when available, else an atomic 0600 file."""
     data = creds.to_json()
     kr = _keyring()
     if kr:
@@ -105,12 +113,31 @@ def _save(creds: Credentials) -> None:
             return
         except Exception:
             pass
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    TOKEN_PATH.write_text(data)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        os.chmod(TOKEN_PATH, 0o600)
+        os.chmod(CONFIG_DIR, 0o700)
     except OSError:
         pass
+    fd, temp_name = tempfile.mkstemp(prefix=".token.", dir=CONFIG_DIR)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+            temp_file.write(data)
+        fd = -1  # os.fdopen's context manager owns and closes the descriptor now.
+        os.replace(temp_name, TOKEN_PATH)
+        os.chmod(TOKEN_PATH, 0o600)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _read_token() -> Optional[str]:
@@ -128,11 +155,61 @@ def _read_token() -> Optional[str]:
     return None
 
 
+def _scope_covers(granted: str, required: str) -> bool:
+    """Whether one granted OAuth scope semantically covers a required scope."""
+    if granted == required:
+        return True
+    # The broad Drive scope includes access to files created/opened by the app; treat it
+    # as covering the narrower drive.file scope rather than forcing a redundant login.
+    return (
+        required == "https://www.googleapis.com/auth/drive.file"
+        and granted == "https://www.googleapis.com/auth/drive"
+    )
+
+
+def _validate_cached_scopes(creds: Credentials, scopes: Optional[Sequence[str]]) -> None:
+    """Ensure a cached token really covers the scopes the caller is asking for."""
+    granted_value = getattr(creds, "scopes", None) or []
+    granted = set(granted_value.split()) if isinstance(granted_value, str) else set(granted_value)
+    if not granted:
+        return  # Very old token files may not record scopes; refreshing remains the check.
+    missing = [
+        required
+        for required in _scopes(scopes)
+        if not any(_scope_covers(one, required) for one in granted)
+    ]
+    if missing:
+        raise AuthError(
+            "Your cached Google token does not cover the requested scope(s): "
+            f"{', '.join(missing)}. Run `gsab auth login --full` to grant broader access."
+        )
+
+
 def _load_cached(scopes: Optional[Sequence[str]]) -> Optional[Credentials]:
     data = _read_token()
     if not data:
         return None
-    creds = Credentials.from_authorized_user_info(json.loads(data), _scopes(scopes))
+    try:
+        token_info = json.loads(data)
+    except json.JSONDecodeError as e:
+        raise AuthError(
+            f"Your cached Google token at {TOKEN_PATH} is not valid JSON. "
+            "Run `gsab auth login` to sign in again."
+        ) from e
+    if not isinstance(token_info, dict):
+        raise AuthError(
+            f"Your cached Google token at {TOKEN_PATH} is malformed. "
+            "Run `gsab auth login` to sign in again."
+        )
+    try:
+        creds = Credentials.from_authorized_user_info(token_info)
+    except (ValueError, TypeError, AttributeError) as e:
+        raise AuthError(
+            f"Your cached Google token at {TOKEN_PATH} is malformed. "
+            "Run `gsab auth login` to sign in again."
+        ) from e
+    if creds:
+        _validate_cached_scopes(creds, scopes)
     if creds and creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())

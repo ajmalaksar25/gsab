@@ -14,8 +14,12 @@ from pydantic import BaseModel
 
 from gsab import (
     AuthError,
+    DuplicateKeyError,
+    EncryptionError,
     GSABError,
     NotFoundError,
+    PolicyError,
+    QuotaExceededError,
     SheetConnection,
     SheetManager,
     ValidationError,
@@ -85,6 +89,14 @@ async def delete_user(user_id: int):
 
 @app.exception_handler(GSABError)
 async def gsab_error_handler(request: Request, exc: GSABError):
-    status = {ValidationError: 422, NotFoundError: 404, AuthError: 401}
+    status = {
+        ValidationError: 422,
+        NotFoundError: 404,
+        AuthError: 401,
+        DuplicateKeyError: 409,
+        QuotaExceededError: 429,
+        PolicyError: 403,
+        EncryptionError: 500,
+    }
     code = next((s for cls, s in status.items() if isinstance(exc, cls)), 502)
     return JSONResponse(status_code=code, content={"error": str(exc)})

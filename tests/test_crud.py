@@ -23,13 +23,24 @@ class _Values:
     def __init__(self, conn):
         self.conn = conn
 
-    def get(self, *, spreadsheetId, range):
+    def get(self, *, spreadsheetId, range, **kwargs):
+        self.conn.get_kwargs.append(kwargs)
+        self.conn.get_ranges.append(range)
         # column-only range (e.g. "t!A:A") is the chart extent probe
         rows = self.conn.col_a if range.endswith("!A:A") else self.conn.grid
         return _Request({"values": rows})
 
     def append(self, *, spreadsheetId, range, valueInputOption, body):
+        self.conn.append_ranges.append(range)
         self.conn.appended.append(body["values"])
+        return _Request({})
+
+    def clear(self, *, spreadsheetId, range):
+        self.conn.cleared.append(range)
+        return _Request({})
+
+    def batchUpdate(self, *, spreadsheetId, body):
+        self.conn.value_batches.append(body)
         return _Request({})
 
 
@@ -40,12 +51,17 @@ class _Spreadsheets:
     def values(self):
         return _Values(self.conn)
 
-    def get(self, *, spreadsheetId):
+    def get(self, *, spreadsheetId, **kwargs):
+        self.conn.metadata_kwargs.append(kwargs)
         return _Request(self.conn.metadata)
 
     def batchUpdate(self, *, spreadsheetId, body):
         self.conn.batched.append(body)
         return _Request(self.conn.batch_reply)
+
+    def create(self, *, body):
+        self.conn.created_bodies.append(body)
+        return _Request({"spreadsheetId": "CREATED"})
 
 
 class _Service:
@@ -63,7 +79,14 @@ class FakeConnection:
         self.metadata = {"sheets": [{"properties": {"title": tab, "sheetId": sheet_id}}]}
         self.batch_reply = batch_reply or {}
         self.batched = []
+        self.value_batches = []
+        self.metadata_kwargs = []
         self.appended = []
+        self.append_ranges = []
+        self.cleared = []
+        self.get_kwargs = []
+        self.get_ranges = []
+        self.created_bodies = []
         self.credentials = None
         self.service = _Service(self)
         self.connected = connected
@@ -243,7 +266,7 @@ async def test_upsert_inserts_when_key_absent():
     status = await db.upsert({"id": 9, "age": 40})
     assert status == "inserted"
     assert conn.appended == [[[9, 40]]]
-    assert conn.batched == []  # no update path
+    assert conn.value_batches == []  # no update path
 
 
 async def test_update_writes_only_changed_cells():
@@ -254,12 +277,9 @@ async def test_update_writes_only_changed_cells():
     db.sheet_id = "SHEET"
     n = await db.update({"id": 1}, {"age": 21})
     assert n == 1
-    reqs = conn.batched[0]["requests"]
-    assert len(reqs) == 1  # one cell, not the whole 2-column row
-    rng = reqs[0]["updateCells"]["range"]
-    assert (rng["startRowIndex"], rng["endRowIndex"]) == (1, 2)  # id=1 is the first data row
-    assert (rng["startColumnIndex"], rng["endColumnIndex"]) == (1, 2)  # 'age' is column index 1
-    assert reqs[0]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"] == {"numberValue": 21}
+    body = conn.value_batches[0]
+    assert body["valueInputOption"] == "RAW"
+    assert body["data"] == [{"range": "'t'!B2", "values": [[21]]}]
 
 
 async def test_upsert_updates_existing_row_targeted_cells():
@@ -269,16 +289,13 @@ async def test_upsert_updates_existing_row_targeted_cells():
     status = await db.upsert({"id": 2, "age": 99})
     assert status == "updated"
     assert conn.appended == []  # nothing inserted
-    # Targeted per-cell: one single-cell updateCells per supplied field, all on the id=2 row.
-    written = {}
-    for r in conn.batched[0]["requests"]:
-        rng = r["updateCells"]["range"]
-        assert (rng["startRowIndex"], rng["endRowIndex"]) == (2, 3)  # id=2 row
-        assert rng["endColumnIndex"] - rng["startColumnIndex"] == 1  # a single cell
-        written[rng["startColumnIndex"]] = r["updateCells"]["rows"][0]["values"][0][
-            "userEnteredValue"
-        ]
-    assert written == {0: {"numberValue": 2}, 1: {"numberValue": 99}}
+    # Targeted per-cell: one single-cell values entry per supplied field, all on the id=2 row.
+    body = conn.value_batches[0]
+    assert body["valueInputOption"] == "RAW"
+    assert body["data"] == [
+        {"range": "'t'!A3", "values": [[2]]},
+        {"range": "'t'!B3", "values": [[99]]},
+    ]
 
 
 async def test_bulk_upsert_counts_and_last_write_wins():
@@ -539,7 +556,7 @@ async def test_policy_created_sheet_is_allowlist_exempt():
         policy=AccessPolicy(allowed_sheets=["OTHER"]),
     )
     db.sheet_id = "NEW"
-    db._created_here = True  # as create_sheet() would set it
+    db._created_ids.add("NEW")  # as create_sheet() would set it
     assert len(await db.read()) == 1
 
 
@@ -601,7 +618,11 @@ async def test_query_coerces_field_columns_to_schema_types(monkeypatch):
     # gviz returns numbers as floats; query() coerces columns that map to a schema
     # field back to its declared type (id/age -> int), leaving aggregate labels alone.
     raw = [{"id": 1.0, "age": 20.0, "avg age": 25.0}]
-    monkeypatch.setattr("gsab.core.query.run_gviz_query", lambda *a, **k: raw)
+
+    async def fake_gviz(*args, **kwargs):
+        return raw
+
+    monkeypatch.setattr("gsab.core.query.run_gviz_query", fake_gviz)
     db = SheetManager(FakeConnection([["id", "age"]]), _schema())
     db.sheet_id = "SHEET"
     out = await db.query("SELECT A, B, AVG(B)")

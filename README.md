@@ -44,6 +44,10 @@ Then define a schema and read/write your sheet. **Full usage, examples and the A
 - **MCP server** — `gsab mcp` lets any MCP client (Claude, Codex, Cursor, Zed, …) use your Google Sheet as a database directly: create, insert, read, query, upsert, share. `--read-only` and `--policy` apply access controls. `pip install "gsab[mcp]"`.
 - **Secure tokens** — stored in your OS keychain (keyring), with a 0600-file fallback.
 
+## Sheets consistency limits
+
+Parallel appends all land, and cell-targeted updates to different fields of the same row do not clobber each other. But Sheets has no transactions or row locking: `update()` and `delete()` use physical row positions captured during a read, so if another writer inserts rows above or runs a concurrent `delete()` first, the intended row's physical row index shifts. Serialize writers that mutate the same tab, or re-read and retry after structural edits.
+
 ## Roadmap
 
 **Shipped (v0.10.0):** auth + CLI · schemas, validation & encryption · async CRUD · upsert + enforced primary keys · type-correct server-side query · **reactive `watch()` (Experimental)** · public sharing (reader/commenter/writer) · **MCP server** (`gsab mcp`, with `--read-only` / `--policy`) · **access control (`AccessPolicy`)** · **access-control TUI** (`gsab tui`, Experimental) · pandas bridge + bulk insert · native in-sheet charts · LLM-friendly errors + retry/backoff · installable agent skills · scaffolding & CSV import · keychain storage · security CI (bandit + pip-audit).

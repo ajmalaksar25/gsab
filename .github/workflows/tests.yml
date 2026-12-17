@@ -9,21 +9,25 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.9", "3.12"]
+        include:
+          - python-version: "3.10"
+            extras: "dev,mcp,tui,pandas"
+          - python-version: "3.12"
+            extras: "dev,mcp,tui,pandas"
+          - python-version: "3.13"
+            extras: "dev,mcp,tui,pandas"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[${{ matrix.extras }}]"
       - name: Lint
         run: |
           ruff check .
           ruff format --check .
       - name: Unit tests (offline)
-        run: |
-          pytest tests/test_query.py tests/test_encryption.py tests/test_crud.py \
-            tests/test_errors.py tests/test_cli.py tests/test_client_config.py \
-            tests/test_auth.py tests/test_update_check.py -q
+        run: pytest -q

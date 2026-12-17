@@ -10,6 +10,7 @@ the feed, so a ``SheetManager(..., policy=console.policy)`` sharing it streams h
 
 from __future__ import annotations
 
+from dataclasses import fields
 from typing import Any, Dict, List, Optional
 
 from textual import on
@@ -141,7 +142,7 @@ class PolicyConsole(App):
                     yield from self._switch_row("Pass confirm=True", "probe_confirm")
                     yield Button("Check", id="check", variant="primary")
                 yield Label("Activity feed", classes="h")
-                yield RichLog(id="feed", markup=True, wrap=True, highlight=False)
+                yield RichLog(id="feed", markup=True, wrap=True, highlight=False, max_lines=1000)
         yield Footer()
 
     def _switch_row(self, label: str, wid: str, *, value: Optional[bool] = None) -> ComposeResult:
@@ -252,10 +253,17 @@ class PolicyConsole(App):
     def _load(self) -> None:
         path = self.query_one("#profile_path", Input).value.strip()
         try:
-            self.policy = AccessPolicy.load(path)
+            loaded = AccessPolicy.load(path)
         except (OSError, ValueError, GSABError) as e:
             self.notify(f"could not load {path}: {e}", severity="error")
             return
+        # Mutate the existing policy object in place: a SheetManager constructed with
+        # `policy=console.policy` must keep seeing reloads through the object it already holds.
+        for field in fields(loaded):
+            if field.name == "on_activity":
+                continue
+            value = getattr(loaded, field.name)
+            setattr(self.policy, field.name, list(value) if isinstance(value, list) else value)
         self.policy.on_activity = self._emit_to_feed
         self.policy_path = path
         self._sheets = list(self.policy.allowed_sheets or [])
@@ -289,7 +297,10 @@ class PolicyConsole(App):
             return
         if allowed:
             # Fire the real emit path so the feed shows exactly what on_activity would get.
-            self.policy.emit(event_for(op, sheet_id, role))
+            # A blank probe role means the policy default; resolve it so the feed records
+            # the role share() would actually apply.
+            event_role = self.policy.resolve_share_role(role) if op == "share" else role
+            self.policy.emit(event_for(op, sheet_id, event_role))
             self.notify(detail)
         else:
             self.post_message(ActivityLogged(f"{op} {sheet_id or ''} — {detail}", blocked=True))

@@ -2,12 +2,8 @@ import os
 
 import pytest
 from cryptography.fernet import Fernet
-from dotenv import load_dotenv
 
 from gsab.utils.encryption import EncryptionError
-
-# Load environment variables
-load_dotenv()
 
 
 @pytest.fixture

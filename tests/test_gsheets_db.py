@@ -2,14 +2,10 @@ import os
 
 import pytest
 from cryptography.fernet import Fernet
-from dotenv import load_dotenv
 
 from gsab.core.connection import SheetConnection
 from gsab.core.schema import Field, FieldType, Schema
 from gsab.core.sheet_manager import SheetManager
-
-# Load environment variables
-load_dotenv()
 
 # These are LIVE integration tests: they create/mutate/delete real Google Sheets via
 # the developer's cached credentials. Skip them unless explicitly opted in, so a bare
