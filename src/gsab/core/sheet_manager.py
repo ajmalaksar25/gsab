@@ -255,7 +255,9 @@ class SheetManager:
             ],
         }
         result = await execute(
-            self.connection.service.spreadsheets().create(body=spreadsheet), op="create_sheet"
+            self.connection.service.spreadsheets().create(body=spreadsheet),
+            op="create_sheet",
+            idempotent=False,
         )
         self.sheet_id = result["spreadsheetId"]
         self._created_ids.add(self.sheet_id)
@@ -296,11 +298,10 @@ class SheetManager:
                 spreadsheetId=self.sheet_id, body={"requests": [request]}
             ),
             op="create_tab",
+            idempotent=False,
         )
         properties = (result.get("replies") or [{}])[0].get("addSheet", {}).get("properties", {})
         tab_id = properties.get("sheetId")
-        if tab_id is not None:
-            self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
 
         last_col = _col_letter(max(0, len(self.schema.fields) - 1))
         await execute(
@@ -314,7 +315,10 @@ class SheetManager:
             ),
             op="create_tab",
         )
-        if tab_id is None:
+        # Cache only after both tab creation and header initialization succeed.
+        if tab_id is not None:
+            self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
+        else:
             # Some test doubles and older client responses omit the reply; resolve by title.
             tab_id = await self._tab_id()
         logger.info("Created tab %s in sheet %s", self.schema.name, self.sheet_id)
@@ -329,14 +333,36 @@ class SheetManager:
         return tab_id
 
     async def ensure_tab(self) -> int:
-        """Return this tab's numeric id, creating it first when it does not exist."""
+        """Return this tab's numeric id, creating it (or repairing an empty header) first."""
         self._require_sheet()
         self.policy.ensure_writable("create_tab")
         await self._ensure_connected()
         try:
-            return await self._tab_id()
+            tab_id = await self._tab_id()
         except NotFoundError:
             return await self.create_tab()
+        # If an earlier create_tab() failed after adding the grid, row 1 may still be empty.
+        header_res = await execute(
+            self.connection.service.spreadsheets()
+            .values()
+            .get(spreadsheetId=self.sheet_id, range=f"{_quote_tab(self.schema.name)}!1:1"),
+            op="ensure_tab",
+        )
+        headers = (header_res.get("values") or [[]])[0]
+        if not headers:
+            last_col = _col_letter(max(0, len(self.schema.fields) - 1))
+            await execute(
+                self.connection.service.spreadsheets()
+                .values()
+                .update(
+                    spreadsheetId=self.sheet_id,
+                    range=f"{_quote_tab(self.schema.name)}!A1:{last_col}1",
+                    valueInputOption="RAW",
+                    body={"values": [[field.name for field in self.schema.fields]]},
+                ),
+                op="create_tab",
+            )
+        return tab_id
 
     @classmethod
     async def from_sheet(
@@ -450,7 +476,7 @@ class SheetManager:
         never an executable formula. Dates are stored as ISO text.
         """
         if value is None:
-            value = field.default
+            value = field.resolve_default()
         if value is None or value == "":
             return ""
         value = self.schema._convert_value(value, field.field_type)
@@ -504,14 +530,19 @@ class SheetManager:
         all_records: List[Dict[str, Any]],
     ) -> None:
         for field in self.schema.unique_fields:
-            if field.name not in updates or updates[field.name] in (None, ""):
+            if field.name not in updates:
+                continue
+            raw = updates[field.name]
+            if raw is None and field.has_default:
+                raw = field.resolve_default()
+            if raw in (None, ""):
                 continue
             if len(matching_records) > 1:
                 raise DuplicateKeyError(
                     f"Cannot set unique field '{field.name}' on {len(matching_records)} rows "
                     "to the same value. Narrow the filters or omit that field."
                 )
-            typed = self.schema._convert_value(updates[field.name], field.field_type)
+            typed = self.schema._convert_value(raw, field.field_type)
             row_index = matching_records[0]["_row_index"]
             if any(
                 row["_row_index"] != row_index and row.get(field.name) == typed
@@ -633,10 +664,11 @@ class SheetManager:
         self._require_sheet()
         self.policy.ensure_writable("insert")
         await self._ensure_connected()
-        rows = [self._encode_row(r) for r in records]
+        materialized = [self.schema.apply_defaults(r) for r in records]
+        rows = [self._encode_row(r) for r in materialized]
         if not rows:
             return 0
-        await self._check_unique(records)
+        await self._check_unique(materialized)
         await self._append_rows(rows)
         logger.info("Inserted %d row(s)", len(rows))
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
@@ -654,6 +686,7 @@ class SheetManager:
                 body={"values": rows},
             ),
             op="insert",
+            idempotent=False,
         )
 
     async def _check_unique(self, records: List[Dict[str, Any]]) -> None:
@@ -876,15 +909,17 @@ class SheetManager:
         self.policy.emit({"op": "count", "sheet_id": self.sheet_id, "count": count})
         return count
 
-    def select(self, *fields: str) -> "QueryBuilder":
+    def select(self, *fields: str, native_dates: bool = False) -> "QueryBuilder":
         """Start an injection-safe server-side query for the selected fields.
 
         Chain ``.where()``, ``.order_by()``, ``.limit()``, ``.offset()``, then inspect
         with ``.to_sql()`` or execute with ``await .run()``. With no fields, selects all.
+        Pass ``native_dates=True`` when querying native Google Sheets date cells rather
+        than GSAB's ISO-text DATE/DATETIME storage.
         """
         from .query import QueryBuilder
 
-        return QueryBuilder(self, fields)
+        return QueryBuilder(self, fields, native_dates=native_dates)
 
     def _row_key(self, record: Dict[str, Any], key: Optional[str]) -> Any:
         """Identity for diffing in `watch()`: the key field, else the whole row."""
@@ -989,9 +1024,10 @@ class SheetManager:
             row_data = row + [""] * (len(headers) - len(row))
 
             for header, value in zip(headers, row_data):
-                field = self._field_map.get(header)
+                header_key = str(header) if header is not None else ""
+                field = self._field_map.get(header_key)
                 if field:
-                    record[header] = self._decode_value(field, value)
+                    record[header_key] = self._decode_value(field, value)
 
             # 0-based sheet row index (header is row 0) — used by update/delete.
             record["_row_index"] = row_index
@@ -1062,10 +1098,10 @@ class SheetManager:
         self.policy.emit({"op": "query", "sheet_id": self.sheet_id, "count": len(rows)})
         return rows
 
-    async def _tab_id(self) -> int:
+    async def _tab_id(self, *, refresh: bool = False) -> int:
         """Return this tab's numeric ``sheetId`` (not the spreadsheet id), cached per binding."""
         cache_key = (self.sheet_id, self.schema.name)
-        if cache_key in self._tab_id_cache:
+        if not refresh and cache_key in self._tab_id_cache:
             return self._tab_id_cache[cache_key]
         await self._ensure_connected()
         meta = await execute(
@@ -1079,6 +1115,7 @@ class SheetManager:
                 tab_id = sheet["properties"]["sheetId"]
                 self._tab_id_cache[cache_key] = tab_id
                 return tab_id
+        self._tab_id_cache.pop(cache_key, None)
         raise NotFoundError(f"Tab '{self.schema.name}' not found in spreadsheet {self.sheet_id}.")
 
     def _update_field_cells(self, row_index: int, changes: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1213,21 +1250,23 @@ class SheetManager:
         to_append: List[List[Any]] = []
         update_data: List[Dict[str, Any]] = []
         updated_rows = 0
+        resolved_deduped: Dict[Any, Dict[str, Any]] = {}
         for key_value, record in deduped.items():
             matches = by_key.get(key_value)
             if matches:
                 self._validate_supplied_fields(record, reject_required_empty=True)
+                resolved_deduped[key_value] = record
                 for existing_row in matches:
                     # Only the supplied fields are written (targeted cells); omitted fields
                     # keep their current value and aren't touched.
                     update_data.extend(self._update_field_cells(existing_row["_row_index"], record))
                     updated_rows += 1
             else:
-                to_append.append(self._encode_row(record))
+                materialized = self.schema.apply_defaults(record)
+                resolved_deduped[key_value] = materialized
+                to_append.append(self._encode_row(materialized))
 
-        self._check_upsert_unique(deduped, by_key, key)
-        if to_append:
-            await self._append_rows(to_append)
+        self._check_upsert_unique(resolved_deduped, by_key, key)
         if update_data:
             await execute(
                 self.connection.service.spreadsheets()
@@ -1238,6 +1277,8 @@ class SheetManager:
                 ),
                 op="upsert",
             )
+        if to_append:
+            await self._append_rows(to_append)
         logger.info("Upserted: %d inserted, %d updated", len(to_append), updated_rows)
         self.policy.emit(
             {
@@ -1269,7 +1310,9 @@ class SheetManager:
         if not rows:
             return 0
 
-        sheet_id = await self._tab_id()
+        # Always resolve the live tab id before destructive row deletion so a tab
+        # renamed/replaced in Google Sheets never deletes rows from the wrong tab.
+        sheet_id = await self._tab_id(refresh=True)
         # Highest index first so deleting a row never shifts the ones still to delete.
         indices = sorted({record["_row_index"] for record in rows}, reverse=True)
         requests = [
@@ -1290,6 +1333,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id, body={"requests": requests}
             ),
             op="delete",
+            idempotent=False,
         )
         self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(indices)})
         return len(indices)
@@ -1415,6 +1459,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id, body={"requests": [request]}
             ),
             op="chart",
+            idempotent=False,
         )
         chart_id = result["replies"][0]["addChart"]["chart"]["chartId"]
         logger.info("Added %s chart %s", kind, chart_id)

@@ -232,7 +232,8 @@ def test_schema_from_dataclass_maps_types_defaults_optional_and_flags():
     assert fields["anything"].field_type == FieldType.JSON
     assert fields["age"].required is False
     assert fields["plan"].required is False and fields["plan"].default == "free"
-    assert fields["events"].required is False and fields["events"].default == []
+    assert fields["events"].required is False and fields["events"].default_factory is list
+    assert fields["events"].resolve_default() == []
 
 
 def test_schema_from_dataclass_custom_name_and_validation_errors():
@@ -297,7 +298,9 @@ def test_schema_from_pydantic_duck_typed_model_needs_no_pydantic_dependency():
     assert fields["name"].max_length == 30
     assert fields["age"].required is False
     assert fields["age"].min_value == 0
-    assert fields["age"].max_value == 130
+    assert fields["age"].max_value is None
+    assert schema.validate_value("age", 129) == []
+    assert schema.validate_value("age", 130) != []
     assert fields["code"].default == "xx"
     assert fields["code"].pattern == r"[a-z]+"
 
@@ -318,7 +321,9 @@ def test_schema_from_pydantic_real_model_when_installed():
     assert fields["email"].unique is True
     assert fields["age"].required is False
     assert fields["age"].min_value == 0
-    assert fields["age"].max_value == 130
+    assert fields["age"].max_value is None
+    assert schema.validate_value("age", 129) == []
+    assert schema.validate_value("age", 130) != []
 
 
 def test_schema_from_pydantic_rejects_unsupported_class():
@@ -450,14 +455,22 @@ def test_query_builder_operator_translation_and_literals():
     assert "B starts with 'A'" in sql
     assert "B ends with 'a'" in sql
     assert "D = true" in sql
-    assert "E >= date '2024-01-02'" in sql
-    assert "F < datetime '2024-01-02 03:04:05'" in sql
+    assert "E >= '2024-01-02'" in sql
+    assert "F < '2024-01-02T03:04:05'" in sql
 
     typed_strings = (
         db.select().where("day", "=", "2024-02-29").where("at", "<", "2024-01-02T03:04:05").to_sql()
     )
-    assert "E = date '2024-02-29'" in typed_strings
-    assert "F < datetime '2024-01-02 03:04:05'" in typed_strings
+    assert "E = '2024-02-29'" in typed_strings
+    assert "F < '2024-01-02T03:04:05'" in typed_strings
+    native_sql = (
+        db.select(native_dates=True)
+        .where("day", "=", date(2024, 2, 29))
+        .where("at", "<", datetime(2024, 1, 2, 3, 4, 5))
+        .to_sql()
+    )
+    assert "E = date '2024-02-29'" in native_sql
+    assert "F < datetime '2024-01-02 03:04:05'" in native_sql
     with pytest.raises(ValidationError):
         db.select().where("day", "=", "2024-02-30")
     assert "C is null" in sql
@@ -638,3 +651,72 @@ def test_reference_and_roadmap_document_wave3():
         assert text in reference
     for text in ("Multi-tab", "Typed schema builders", "parameterized query builder"):
         assert text in roadmap
+
+
+async def test_review_fixes_regressions():
+    import http.client
+
+    from gsab.exceptions import ConnectionError as GSABConnectionError
+    from gsab.exceptions import DuplicateKeyError
+    from gsab.utils.errors import execute
+
+    # 1. Non-idempotent execute() must NOT replay after IncompleteRead.
+    calls = 0
+
+    class _Truncated:
+        def execute(self):
+            nonlocal calls
+            calls += 1
+            raise http.client.IncompleteRead(b"partial")
+
+    with pytest.raises(GSABConnectionError):
+        await execute(_Truncated(), op="insert", retries=3, base_delay=0.0, idempotent=False)
+    assert calls == 1
+
+    # 2. Numeric headers under UNFORMATTED_VALUE still map to string schema fields.
+    num_schema = Schema("sales", [Field("2026", FieldType.INTEGER, required=False)])
+    num_conn = _conn([[2026], [42]])
+    num_db = SheetManager(num_conn, num_schema, sheet_id="SHEET")
+    assert await num_db.read() == [{"2026": 42}]
+
+    # 3. Updating optional unique field to None with a static default checks uniqueness.
+    alias_schema = Schema(
+        "users",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field("alias", FieldType.STRING, required=False, unique=True, default="guest"),
+        ],
+    )
+    alias_conn = _conn([["id", "alias"], [1, "guest"], [2, "ada"]])
+    alias_db = SheetManager(alias_conn, alias_schema, sheet_id="SHEET")
+    with pytest.raises(DuplicateKeyError):
+        await alias_db.update({"id": 2}, {"alias": None})
+
+    # 4. Dataclass default_factory runs per inserted row, not once at schema build time.
+    seq = iter(["tok-1", "tok-2", "tok-3"])
+
+    @dataclass
+    class Event:
+        id: int
+        token: str = dc_field(default_factory=lambda: next(seq))
+
+    ev_schema = Schema.from_dataclass(Event, primary_key="id", unique=("token",))
+    ev_conn = _conn([["id", "token"]])
+    ev_db = SheetManager(ev_conn, ev_schema, sheet_id="SHEET")
+    await ev_db.bulk_insert([{"id": 1}, {"id": 2}])
+    assert ev_conn.appended == [[[1, "tok-1"], [2, "tok-2"]]]
+
+    # 5. delete() refreshes tab_id instead of reusing a stale cached id after rename/replace.
+    del_conn = _conn([["id", "name", "age"], [1, "Ada", 30]])
+    del_db = SheetManager(del_conn, _schema(), sheet_id="SHEET")
+    del_db._tab_id_cache[("SHEET", "t")] = 999  # stale old tab id
+    assert await del_db.delete({"id": 1}) == 1
+    assert del_conn.batched[-1]["requests"][0]["deleteDimension"]["range"]["sheetId"] == 7
+
+    # 6. ensure_tab() initializes headers if an existing tab is blank (failed prior create_tab).
+    blank_conn = _conn([])
+    blank_db = SheetManager(blank_conn, _schema(), sheet_id="SHEET")
+    assert await blank_db.ensure_tab() == 7
+    assert blank_conn.updated[-1]["body"]["values"] == [
+        ["id", "name", "age", "active", "day", "at"]
+    ]

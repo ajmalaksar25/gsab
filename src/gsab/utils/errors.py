@@ -200,14 +200,24 @@ def _execute_blocking(request):
     return request.execute()
 
 
-async def execute(request, *, op: str = "request", retries: int = 5, base_delay: float = 0.5):
+async def execute(
+    request,
+    *,
+    op: str = "request",
+    retries: int = 5,
+    base_delay: float = 0.5,
+    idempotent: bool = True,
+):
     """Run a Google API request, retrying transient errors with exponential backoff.
 
     The blocking ``request.execute()`` runs in a worker thread, so awaiting this never
     stalls the asyncio event loop. Real authorized googleapiclient requests are executed
     with a per-call authorized HTTP transport because their shared httplib2 transport is
     not thread-safe. Retries 429/5xx responses, 403 rate-limit errors, and transient
-    network failures (dropped connection, timeout, incomplete read).
+    network failures (dropped connection, timeout, incomplete read) for idempotent ops.
+    For non-idempotent writes (``idempotent=False``, e.g. append or row deletion), only
+    pre-commit rate limits (429 / rate-limit 403) are retried — truncated responses or
+    5xx errors are never replayed so a committed write cannot apply twice.
     ``Retry-After`` is honored and jitter is added to exponential backoff. Maps anything
     that finally fails to a friendly GSAB exception, and a failed token refresh to
     ``AuthError``.
@@ -217,6 +227,7 @@ async def execute(request, *, op: str = "request", retries: int = 5, base_delay:
         op: short label for logs, e.g. ``"read"`` or ``"insert"``.
         retries: max retry attempts for transient failures.
         base_delay: first backoff delay in seconds (doubles each attempt).
+        idempotent: whether replaying the request is safe after a network/5xx error.
 
     Returns:
         The request's parsed response.
@@ -229,7 +240,8 @@ async def execute(request, *, op: str = "request", retries: int = 5, base_delay:
             return await asyncio.to_thread(_execute_blocking, request)
         except HttpError as e:
             status = _status(e)
-            retryable = status in RETRYABLE_STATUSES or _is_rate_limit_403(e)
+            is_rate_limit = status == 429 or _is_rate_limit_403(e)
+            retryable = is_rate_limit or (idempotent and status in RETRYABLE_STATUSES)
             if retryable and attempt < retries:
                 await _backoff(op, status, attempt, retries, base_delay, _retry_after(e))
                 continue
@@ -240,7 +252,7 @@ async def execute(request, *, op: str = "request", retries: int = 5, base_delay:
                 "Run `gsab auth login` to sign in again."
             ) from e
         except _RETRYABLE_NETWORK as e:
-            if attempt < retries:
+            if idempotent and attempt < retries:
                 await _backoff(op, type(e).__name__, attempt, retries, base_delay)
                 continue
             raise GSABConnectionError(

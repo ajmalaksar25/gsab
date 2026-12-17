@@ -102,6 +102,7 @@ class Field:
     unique: bool = False
     primary_key: bool = False
     default: Any = None
+    default_factory: Optional[Callable[[], Any]] = None
     min_length: Optional[int] = None
     max_length: Optional[int] = None
     pattern: Optional[str] = None
@@ -119,6 +120,28 @@ class Field:
             self.encrypted = True
         self.validation_rules = list(self.validation_rules or [])
         self._add_default_validations()
+
+    @property
+    def has_default(self) -> bool:
+        """Whether this field supplies a default value or factory when omitted."""
+        return self.default is not None or self.default_factory is not None
+
+    def resolve_default(self) -> Any:
+        """Return a fresh default value for one record (invoking default_factory per row)."""
+        if self.default_factory is not None:
+            try:
+                return self.default_factory()
+            except Exception as e:
+                raise ValidationError(
+                    f"Could not build the default for field '{self.name}': {e}"
+                ) from e
+        if isinstance(self.default, (dict, list, set)):
+            return (
+                json.loads(json.dumps(self.default))
+                if isinstance(self.default, (dict, list))
+                else set(self.default)
+            )
+        return self.default
 
     def _add_default_validations(self):
         """Add default validation rules based on field type and constraints."""
@@ -310,9 +333,10 @@ class Schema:
             has_default = dc_field.default is not MISSING
             default = dc_field.default if has_default else None
             factory = getattr(dc_field, "default_factory", MISSING)
+            default_factory = None
             if factory is not MISSING:
                 has_default = True
-                default = _default_from_factory(factory, owner, dc_field.name)
+                default_factory = factory
             built.append(
                 Field(
                     dc_field.name,
@@ -321,6 +345,7 @@ class Schema:
                     primary_key=dc_field.name == primary_key,
                     unique=dc_field.name in unique_names,
                     default=default,
+                    default_factory=default_factory,
                     encrypted=dc_field.name in encrypted_names,
                 )
             )
@@ -379,17 +404,19 @@ class Schema:
             else:
                 required_by_model = bool(is_required) if is_required is not None else False
             default = None
+            default_factory = None
             has_default = not required_by_model
             if has_default:
                 factory = getattr(info, "default_factory", None)
                 if factory is not None:
-                    default = _default_from_factory(factory, owner, field_name)
+                    default_factory = factory
                 else:
                     default = getattr(info, "default", None)
 
             min_length = max_length = None
             pattern = None
             min_value = max_value = None
+            extra_rules: List[ValidationRule] = []
             for meta in getattr(info, "metadata", []) or []:
                 value = getattr(meta, "min_length", None)
                 if value is not None:
@@ -400,14 +427,28 @@ class Schema:
                 value = getattr(meta, "pattern", None)
                 if value is not None:
                     pattern = value
-                for attr in ("ge", "gt"):
-                    value = getattr(meta, attr, None)
-                    if value is not None:
-                        min_value = value if min_value is None else max(min_value, value)
-                for attr in ("le", "lt"):
-                    value = getattr(meta, attr, None)
-                    if value is not None:
-                        max_value = value if max_value is None else min(max_value, value)
+                ge_value = getattr(meta, "ge", None)
+                if ge_value is not None:
+                    min_value = ge_value if min_value is None else max(min_value, ge_value)
+                gt_value = getattr(meta, "gt", None)
+                if gt_value is not None:
+                    extra_rules.append(
+                        ValidationRule(
+                            lambda x, bound=gt_value: x > bound,
+                            f"Value must be greater than {gt_value}",
+                        )
+                    )
+                le_value = getattr(meta, "le", None)
+                if le_value is not None:
+                    max_value = le_value if max_value is None else min(max_value, le_value)
+                lt_value = getattr(meta, "lt", None)
+                if lt_value is not None:
+                    extra_rules.append(
+                        ValidationRule(
+                            lambda x, bound=lt_value: x < bound,
+                            f"Value must be less than {lt_value}",
+                        )
+                    )
 
             built.append(
                 Field(
@@ -417,11 +458,13 @@ class Schema:
                     primary_key=field_name == primary_key,
                     unique=field_name in unique_names,
                     default=default,
+                    default_factory=default_factory,
                     min_length=min_length,
                     max_length=max_length,
                     pattern=pattern,
                     min_value=min_value,
                     max_value=max_value,
+                    validation_rules=extra_rules,
                     encrypted=field_name in encrypted_names,
                 )
             )
@@ -465,7 +508,7 @@ class Schema:
 
         # Missing / explicit None — required unless a default fills it on write.
         if value is None:
-            if field.required and field.default is None:
+            if field.required and not field.has_default:
                 return [f"Field {field_name} is required"]
             return []
 
@@ -559,6 +602,14 @@ class Schema:
             raise
         except Exception as e:
             raise ValidationError(f"Invalid value for type {field_type}: {value}") from e
+
+    def apply_defaults(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a copy of ``data`` with missing/None fields materialized from defaults."""
+        out = dict(data)
+        for field in self.fields:
+            if out.get(field.name) is None and field.has_default:
+                out[field.name] = field.resolve_default()
+        return out
 
     def validate(self, data: Dict[str, Any]) -> List[str]:
         """Validate a record against the schema (types + every field constraint).

@@ -145,9 +145,12 @@ class QueryBuilder:
         "ends_with": "ends with",
     }
 
-    def __init__(self, manager: "SheetManager", fields: Tuple[str, ...] = ()):
+    def __init__(
+        self, manager: "SheetManager", fields: Tuple[str, ...] = (), *, native_dates: bool = False
+    ):
         self._manager = manager
         self._columns = [manager.column(field) for field in fields]
+        self._native_dates = native_dates
         self._where: List[str] = []
         self._order: List[Tuple[str, bool]] = []
         self._limit: Optional[int] = None
@@ -160,14 +163,22 @@ class QueryBuilder:
         return value
 
     def _literal(self, field: str, value: Any) -> str:
-        """Format one value, coercing date/datetime strings through the schema type."""
+        """Format one value matching GSAB's stored representation.
+
+        GSAB writes DATE and DATETIME fields as ISO text under ``RAW`` input, so
+        queries on those columns emit quoted ISO strings by default (pass
+        ``native_dates=True`` to ``select()`` when querying native Sheets date cells).
+        """
         field_def = self._manager._field_map.get(field)
         if (
             field_def is not None
             and field_def.field_type in (FieldType.DATE, FieldType.DATETIME)
-            and isinstance(value, str)
+            and value is not None
         ):
-            value = self._manager.schema._convert_value(value, field_def.field_type)
+            converted = self._manager.schema._convert_value(value, field_def.field_type)
+            if self._native_dates:
+                return format_gviz_literal(converted)
+            return format_gviz_literal(converted.isoformat())
         return format_gviz_literal(value)
 
     def where(self, field: str, op: str, value: Any = None) -> "QueryBuilder":
