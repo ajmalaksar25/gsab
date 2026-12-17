@@ -1,8 +1,4 @@
-"""Server-side querying via the Google Visualization API (gviz).
-
-Pushes filtering, sorting and aggregation to Google's servers using the
-Visualization API Query Language (a SQL subset) instead of fetching every row.
-"""
+"""Server-side querying via the Google Visualization API (gviz)."""
 
 from __future__ import annotations
 
@@ -82,13 +78,7 @@ def build_gviz_url(
 
 
 def format_gviz_literal(value: Any) -> str:
-    """Format one Python value as a safely escaped gviz literal.
-
-    Strings are single-quoted with backslashes and embedded quotes escaped; numbers
-    and booleans use gviz's native literals; date and datetime use typed literals.
-    Unsupported values (including NaN/infinity) raise ValidationError rather than
-    being interpolated into a query.
-    """
+    """Format one Python value as a safely escaped gviz literal."""
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -117,13 +107,7 @@ def format_gviz_literal(value: Any) -> str:
 
 
 class QueryBuilder:
-    """Injection-safe, chainable builder for server-side gviz queries.
-
-    Create it with ``db.select(*fields)``. Field names are validated against the
-    schema and translated to column letters; values are never interpolated raw.
-    Repeated ``where()`` calls are ANDed. ``in`` is expanded to ORed equality
-    comparisons because gviz has no IN operator.
-    """
+    """Injection-safe, chainable builder for server-side gviz queries."""
 
     _OPERATORS = {
         "=",
@@ -163,12 +147,7 @@ class QueryBuilder:
         return value
 
     def _literal(self, field: str, value: Any) -> str:
-        """Format one value matching GSAB's stored representation.
-
-        GSAB writes DATE and DATETIME fields as ISO text under ``RAW`` input, so
-        queries on those columns emit quoted ISO strings by default (pass
-        ``native_dates=True`` to ``select()`` when querying native Sheets date cells).
-        """
+        """Format one value matching GSAB's stored representation."""
         field_def = self._manager._field_map.get(field)
         if (
             field_def is not None
@@ -182,11 +161,7 @@ class QueryBuilder:
         return format_gviz_literal(value)
 
     def where(self, field: str, op: str, value: Any = None) -> "QueryBuilder":
-        """Add an ANDed WHERE condition and return this builder.
-
-        Operators: =, !=, <, <=, >, >=, contains, starts_with, ends_with, in,
-        is_null and is_not_null. Unknown fields or operators raise ValidationError.
-        """
+        """Add an ANDed WHERE condition and return this builder."""
         column = self._manager.column(field)
         if not isinstance(op, str) or op not in self._OPERATORS:
             raise ValidationError(
@@ -284,16 +259,7 @@ async def run_gviz_query(
     timeout: float = 30,
     session: Any = None,
 ) -> List[Dict[str, Any]]:
-    """Execute a gviz query against a spreadsheet tab and return row dicts.
-
-    The blocking HTTP call runs off the event loop. Transient network failures and
-    429/5xx responses are retried with jittered exponential backoff, honoring a
-    ``Retry-After`` response header when Google sends one. A final failure maps to a
-    friendly GSAB exception.
-
-    Pass ``session`` to reuse a persistent ``AuthorizedSession``; one is created for
-    backwards compatibility when it is omitted.
-    """
+    """Execute a gviz query against a spreadsheet tab and return row dicts."""
     from google.auth.transport.requests import AuthorizedSession
     from requests.exceptions import ChunkedEncodingError, Timeout
     from requests.exceptions import ConnectionError as ReqConnError

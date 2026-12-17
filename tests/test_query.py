@@ -1,39 +1,37 @@
-"""Offline tests for the query layer (filter operators + gviz parsing)."""
+import threading
+from datetime import date, datetime
 
 import pytest
 
-from gsab.core.query import build_gviz_url, parse_gviz_response
+import gsab.core.query as query_module
+from gsab import QueryBuilder
+from gsab.core.query import build_gviz_url, format_gviz_literal, parse_gviz_response
 from gsab.core.sheet_manager import _match_op
+from gsab.exceptions import APIError, AuthError, ValidationError
+from tests.conftest import GvizResponse, GvizSession, full_schema, gviz_payload, manager
 
 
-def test_build_gviz_url():
+def test_build_gviz_url_and_parse_response_rows_empty_and_invalid():
     url = build_gviz_url("SHEET123", "SELECT A, B WHERE C > 5", sheet="users")
     assert url.startswith("https://docs.google.com/spreadsheets/d/SHEET123/gviz/tq?")
-    assert "tqx=out%3Ajson" in url
-    assert "sheet=users" in url
-    assert "headers=1" in url
+    assert "tqx=out%3Ajson" in url and "sheet=users" in url and "headers=1" in url
 
-
-def test_parse_gviz_response():
     payload = (
-        "/*O_o*/\ngoogle.visualization.Query.setResponse("
-        '{"status":"ok","table":{'
+        '/*O_o*/\nx({"status":"ok","table":{'
         '"cols":[{"id":"A","label":"id"},{"id":"B","label":"plan"}],'
         '"rows":[{"c":[{"v":101.0},{"v":"pro"}]},{"c":[{"v":102.0},{"v":"free"}]}]'
         "}});"
     )
-    rows = parse_gviz_response(payload)
-    assert rows == [{"id": 101.0, "plan": "pro"}, {"id": 102.0, "plan": "free"}]
-
-
-def test_parse_gviz_empty():
-    payload = '/*O_o*/\nx({"table":{"cols":[{"id":"A","label":"id"}],"rows":[]}});'
-    assert parse_gviz_response(payload) == []
-
-
-def test_parse_gviz_bad():
-    with pytest.raises(ValueError):
+    assert parse_gviz_response(payload) == [
+        {"id": 101.0, "plan": "pro"},
+        {"id": 102.0, "plan": "free"},
+    ]
+    empty = '/*O_o*/\nx({"table":{"cols":[{"id":"A","label":"id"}],"rows":[]}});'
+    assert parse_gviz_response(empty) == []
+    with pytest.raises(ValidationError):
         parse_gviz_response("not a gviz response")
+    with pytest.raises(ValidationError, match="Query rejected"):
+        parse_gviz_response('x({"status":"error","errors":[{"message":"bad query"}]})')
 
 
 @pytest.mark.parametrize(
@@ -51,48 +49,204 @@ def test_parse_gviz_bad():
         ("ada@x.org", "$contains", "@", True),
         ("Ada", "$regex", "^A", True),
         (None, "$gt", 3, False),
-        ("x", "$gt", 3, False),  # non-comparable types -> False, not a crash
+        ("x", "$gt", 3, False),
+        (None, "$contains", "x", False),
+        ("None", "$contains", None, False),
+        (None, "$regex", "x", False),
     ],
 )
 def test_match_op(actual, op, target, expected):
     assert _match_op(actual, op, target) is expected
 
 
-def test_match_op_unknown():
-    with pytest.raises(ValueError):
+def test_match_op_unknown_operator_and_bad_regex():
+    with pytest.raises(ValidationError):
         _match_op(1, "$wat", 1)
+    with pytest.raises(ValidationError):
+        _match_op("abc", "$regex", "[")
 
 
-def test_encode_row():
-    from gsab import Field, FieldType, Schema, SheetManager
+async def test_gviz_http_call_runs_off_event_loop_and_retries_rate_limits(monkeypatch):
+    main_thread = threading.get_ident()
+    seen_threads = []
 
-    schema = Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, required=True),
-            Field("name", FieldType.STRING, required=False),
-        ],
+    class ThreadRecordingSession(GvizSession):
+        def get(self, url, timeout):
+            seen_threads.append(threading.get_ident())
+            return super().get(url, timeout)
+
+    session = ThreadRecordingSession([GvizResponse(200, gviz_payload())])
+    rows = await query_module.run_gviz_query(
+        object(), "SHEET", "SELECT A", session=session, retries=0
     )
-    db = SheetManager(None, schema)
-    # Typed values: integers stay int (so Google stores a real number), strings stay str.
-    assert db._encode_row({"id": 5, "name": "Ada"}) == [5, "Ada"]
-    assert db._encode_row({"id": 7}) == [7, ""]  # missing optional -> empty cell
+    assert rows == [{"id": 1}]
+    assert seen_threads[0] != main_thread
 
+    sleeps = []
 
-def test_encode_row_preserves_native_types():
-    """Numbers/bools must NOT be stringified — that broke server-side numeric queries."""
-    from gsab import Field, FieldType, Schema, SheetManager
+    async def fake_sleep(delay):
+        sleeps.append(delay)
 
-    schema = Schema(
-        "t",
-        [
-            Field("qty", FieldType.INTEGER, required=True),
-            Field("price", FieldType.FLOAT, required=True),
-            Field("active", FieldType.BOOLEAN, required=True),
-            Field("note", FieldType.STRING, required=False),
-        ],
+    monkeypatch.setattr(query_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(query_module.random, "uniform", lambda start, stop: 0.25)
+    retrying = GvizSession(
+        [GvizResponse(429, "rate limited", retry_after=1.5), GvizResponse(200, gviz_payload())]
     )
-    db = SheetManager(None, schema)
-    row = db._encode_row({"qty": 3, "price": 9.5, "active": True, "note": "=cmd"})
-    assert row == [3, 9.5, True, "=cmd"]  # leading '=' stays inert text under RAW
-    assert [type(v).__name__ for v in row] == ["int", "float", "bool", "str"]
+    rows = await query_module.run_gviz_query(
+        object(), "SHEET", "SELECT A", session=retrying, retries=1, base_delay=0.5
+    )
+    assert rows == [{"id": 1}]
+    assert retrying.calls == 2
+    assert sleeps == [1.75]
+
+
+async def test_gviz_retries_rate_limit_403_and_maps_html_pages(monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(query_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(query_module.random, "uniform", lambda start, stop: 0)
+    session = GvizSession(
+        [
+            GvizResponse(403, '{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}'),
+            GvizResponse(200, gviz_payload()),
+        ]
+    )
+    assert await query_module.run_gviz_query(
+        object(), "SHEET", "SELECT A", session=session, retries=1, base_delay=0.5
+    ) == [{"id": 1}]
+    assert sleeps == [0.5]
+
+    login = GvizSession(
+        [GvizResponse(200, "<!doctype html><title>Sign in - Google Accounts</title>")]
+    )
+    with pytest.raises(AuthError, match="sign-in page"):
+        await query_module.run_gviz_query(object(), "SHEET", "SELECT A", session=login, retries=0)
+    outage = GvizSession([GvizResponse(200, "<html><body>temporary outage</body></html>")])
+    with pytest.raises(APIError):
+        await query_module.run_gviz_query(object(), "SHEET", "SELECT A", session=outage, retries=0)
+
+
+def query_db():
+    return manager([["id", "name", "age", "active", "day", "at"]], full_schema())[0]
+
+
+def test_query_builder_public_sql_translation_and_chainable_shape():
+    assert QueryBuilder is not None
+    db = query_db()
+    sql = (
+        db.select("id", "name")
+        .where("age", ">=", 18)
+        .where("name", "contains", "Ada")
+        .order_by("age", desc=True)
+        .order_by("name")
+        .limit(10)
+        .offset(2)
+        .to_sql()
+    )
+    assert sql == (
+        "SELECT A, B WHERE C >= 18 AND B contains 'Ada' ORDER BY C DESC, B LIMIT 10 OFFSET 2"
+    )
+    assert db.select().to_sql() == "SELECT *"
+
+
+def test_query_builder_operators_literals_and_native_dates():
+    db = query_db()
+    sql = (
+        db.select("id")
+        .where("name", "starts_with", "A")
+        .where("name", "ends_with", "a")
+        .where("active", "=", True)
+        .where("day", ">=", date(2024, 1, 2))
+        .where("at", "<", datetime(2024, 1, 2, 3, 4, 5))
+        .where("age", "is_null")
+        .where("name", "is_not_null")
+        .where("id", "in", [1, 2, 3])
+        .to_sql()
+    )
+    for fragment in (
+        "B starts with 'A'",
+        "B ends with 'a'",
+        "D = true",
+        "E >= '2024-01-02'",
+        "F < '2024-01-02T03:04:05'",
+        "C is null",
+        "B is not null",
+        "(A = 1 OR A = 2 OR A = 3)",
+    ):
+        assert fragment in sql
+
+    typed = (
+        db.select().where("day", "=", "2024-02-29").where("at", "<", "2024-01-02T03:04:05").to_sql()
+    )
+    assert "E = '2024-02-29'" in typed
+    assert "F < '2024-01-02T03:04:05'" in typed
+    native = (
+        db.select(native_dates=True)
+        .where("day", "=", date(2024, 2, 29))
+        .where("at", "<", datetime(2024, 1, 2, 3, 4, 5))
+        .to_sql()
+    )
+    assert "E = date '2024-02-29'" in native
+    assert "F < datetime '2024-01-02 03:04:05'" in native
+    null_sql = (
+        db.select()
+        .where("age", "=", None)
+        .where("name", "!=", None)
+        .where("id", "in", [1, None])
+        .to_sql()
+    )
+    assert "C = null" in null_sql and "B != null" in null_sql and "(A = 1 OR A = null)" in null_sql
+    assert format_gviz_literal(1e-7) == "0.0000001"
+
+
+def test_query_builder_escapes_injection_text():
+    assert format_gviz_literal("x' OR 1=1 -- \\") == "'x\\' OR 1=1 -- \\\\'"
+    sql = query_db().select().where("name", "=", "x' OR 1=1 --").to_sql()
+    assert sql == "SELECT * WHERE B = 'x\\' OR 1=1 --'"
+    assert "B = 'x''" not in sql
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda db: db.select("missing"),
+        lambda db: db.select().where("missing", "=", 1),
+        lambda db: db.select().where("id", "drop_table", 1),
+        lambda db: db.select().where("id", ["="], 1),
+        lambda db: db.select().where("id", "in", []),
+        lambda db: db.select().where("id", "in", "123"),
+        lambda db: db.select().where("id", "is_null", True),
+        lambda db: db.select().where("id", "=", object()),
+        lambda db: db.select().where("id", "=", float("nan")),
+        lambda db: db.select().where("day", "=", "2024-02-30"),
+        lambda db: db.select().limit(-1),
+        lambda db: db.select().offset(True),
+        lambda db: db.select().order_by("id", desc="yes"),
+    ],
+)
+def test_query_builder_rejects_bad_input(build):
+    with pytest.raises(ValidationError):
+        build(query_db())
+
+
+async def test_query_builder_run_executes_through_manager_query(monkeypatch):
+    db = query_db()
+    seen = {}
+
+    async def fake_query(sql):
+        seen["sql"] = sql
+        return [{"id": 1}]
+
+    monkeypatch.setattr(db, "query", fake_query)
+    assert await db.select("id").where("id", "=", 1).run() == [{"id": 1}]
+    assert seen["sql"] == "SELECT A WHERE A = 1"
+
+
+def test_encode_row_preserves_native_types_and_inert_formula_text():
+    db = query_db()
+    row = db._encode_row({"id": 3, "name": "=cmd", "age": 20, "active": True})
+    assert row[:4] == [3, "=cmd", 20, True]
+    assert [type(value).__name__ for value in row[:4]] == ["int", "str", "int", "bool"]

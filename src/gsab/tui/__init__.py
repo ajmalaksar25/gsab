@@ -1,8 +1,4 @@
-"""GSAB access-control TUI (optional ``tui`` extra).
-
-Import stays light — ``textual`` is only pulled in when the app actually runs, so
-``gsab.tui.model`` (the pure guardrail logic) is importable without the extra.
-"""
+"""GSAB access-control TUI (optional ``tui`` extra)."""
 
 from __future__ import annotations
 

@@ -1,9 +1,4 @@
-"""FastAPI CRUD service backed by GSAB (a Google Sheet is your database).
-
-    pip install gsab fastapi uvicorn
-    gsab auth login
-    uvicorn api:app --reload
-"""
+"""FastAPI CRUD service backed by GSAB (a Google Sheet is your database)."""
 
 from contextlib import asynccontextmanager
 from typing import Optional

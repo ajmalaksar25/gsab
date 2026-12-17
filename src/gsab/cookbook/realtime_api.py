@@ -1,17 +1,4 @@
-"""Recipe: a real-time table over a sheet — ONE watch() poller fans out to N browsers via SSE.
-
-The key pattern for realtime on Sheets: don't make each browser poll Google (N x the
-rate cost). Run a single `watch()` loop on the server and broadcast its change events to
-every connected client over Server-Sent Events. 5 viewers = 1 poll loop.
-
-    pip install gsab fastapi uvicorn
-    export GSAB_SHEET_ID=<a sheet you created with GSAB>
-    uvicorn realtime_api:app
-    # browser: new EventSource("/events").onmessage = e => render(JSON.parse(e.data))
-
-Experimental: polling (~2s), not push — Google Sheets has no change stream. Great for
-dashboards / internal tools / small-team collab; not for high-frequency writes.
-"""
+"""Recipe: a real-time table over a sheet — ONE watch() poller fans out to N browsers via SSE."""
 
 import asyncio
 import json

@@ -1,14 +1,8 @@
-"""AccessPolicy — client-side guardrails for what a SheetManager (and the MCP/TUI) may do.
-
-Construct it in Python and pass it to ``SheetManager(..., policy=...)``; save/load it as a
-small JSON profile to share the same config across the library, the MCP server and the TUI.
-This is a guardrail layer for safety, control and visibility — NOT the security boundary
-(that stays the OAuth scope, e.g. ``drive.file``). A determined caller of the raw library
-can bypass it; Google still enforces the real permissions.
-"""
+"""AccessPolicy — client-side guardrails for what a SheetManager (and the MCP/TUI) may do."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -40,23 +34,7 @@ def _norm_role(role: str) -> str:
 
 @dataclass
 class AccessPolicy:
-    """Guardrails for a ``SheetManager`` (and the MCP / TUI surfaces over it).
-
-    Args:
-        read_only: block every mutation (create, insert, update, upsert, delete, share,
-            chart, rename_sheet, unshare, delete_sheet).
-        allowed_sheets: spreadsheet ids the policy permits operating on. ``None`` means
-            "any the credential can reach" (the OAuth scope is the real floor); a list
-            narrows further. A sheet created through this manager is always permitted.
-        allow_share: whether public sharing is permitted at all.
-        default_share_role: role used when ``share()`` is called without one.
-        max_share_role: the highest role ``share()`` may grant (cap). Set to ``"reader"``
-            to forbid public-edit; ``"writer"`` (default) allows it.
-        confirm_destructive: require an explicit ``confirm=True`` for destructive ops
-            (``delete``, ``delete_sheet``) instead of running them straight away.
-        on_activity: optional callback invoked with an event dict after each operation
-            (the feed the TUI / MCP-UI render). Never allowed to break an operation.
-    """
+    """Guardrails for a ``SheetManager`` (and the MCP / TUI surfaces over it)."""
 
     read_only: bool = False
     allowed_sheets: Optional[List[str]] = None
@@ -124,10 +102,8 @@ class AccessPolicy:
     def emit(self, event: Dict[str, Any]) -> None:
         """Fire the ``on_activity`` hook for visibility; swallow any error it raises."""
         if self.on_activity:
-            try:
+            with contextlib.suppress(Exception):
                 self.on_activity(event)
-            except Exception:
-                pass
 
     # --- the shareable profile file form -------------------------------------
 

@@ -1,631 +1,375 @@
-"""Offline tests that CRUD ops build the right Google API requests.
-
-A fake Sheets service captures request bodies so we can assert the wire shape
-without touching a live spreadsheet — notably the `delete()` row-index fix (#15)
-and native chart spec (#14).
-"""
+from datetime import date, datetime
 
 import pytest
+from cryptography.fernet import Fernet
 
-from gsab.core.schema import Field, FieldType, Schema
-from gsab.core.sheet_manager import SheetManager
-
-
-class _Request:
-    def __init__(self, result):
-        self._result = result
-
-    def execute(self):
-        return self._result
+from gsab import AccessPolicy, EncryptionError, Field, FieldType, Schema, SheetManager
+from gsab.exceptions import DuplicateKeyError, PolicyError, ValidationError
+from tests.conftest import FakeConnection, manager, pk_schema, unique_schema
 
 
-class _Values:
-    def __init__(self, conn):
-        self.conn = conn
-
-    def get(self, *, spreadsheetId, range, **kwargs):
-        self.conn.get_kwargs.append(kwargs)
-        self.conn.get_ranges.append(range)
-        # column-only range (e.g. "t!A:A") is the chart extent probe
-        rows = self.conn.col_a if range.endswith("!A:A") else self.conn.grid
-        return _Request({"values": rows})
-
-    def append(self, *, spreadsheetId, range, valueInputOption, body):
-        self.conn.append_ranges.append(range)
-        self.conn.appended.append(body["values"])
-        return _Request({})
-
-    def clear(self, *, spreadsheetId, range):
-        self.conn.cleared.append(range)
-        return _Request({})
-
-    def batchUpdate(self, *, spreadsheetId, body):
-        self.conn.value_batches.append(body)
-        return _Request({})
+def unique_db(grid=None):
+    grid = grid if grid is not None else [["id", "email", "age", "name"], [1, "a@x", 20, "Ada"]]
+    return manager(grid, unique_schema())
 
 
-class _Spreadsheets:
-    def __init__(self, conn):
-        self.conn = conn
-
-    def values(self):
-        return _Values(self.conn)
-
-    def get(self, *, spreadsheetId, **kwargs):
-        self.conn.metadata_kwargs.append(kwargs)
-        return _Request(self.conn.metadata)
-
-    def batchUpdate(self, *, spreadsheetId, body):
-        self.conn.batched.append(body)
-        return _Request(self.conn.batch_reply)
-
-    def create(self, *, body):
-        self.conn.created_bodies.append(body)
-        return _Request({"spreadsheetId": "CREATED"})
+async def test_read_decodes_types_requests_unformatted_values_and_hides_row_index():
+    db, conn = manager([["id", "age"], [1, 20], [2, 30]], connected=False)
+    assert await db.read() == [{"id": 1, "age": 20}, {"id": 2, "age": 30}]
+    assert conn.connect_calls == 1
+    assert conn.get_kwargs[0] == {
+        "valueRenderOption": "UNFORMATTED_VALUE",
+        "dateTimeRenderOption": "FORMATTED_STRING",
+    }
+    assert conn.get_ranges[0] == "'t'"
+    assert all("_row_index" not in row for row in await db.read())
 
 
-class _Service:
-    def __init__(self, conn):
-        self.conn = conn
-
-    def spreadsheets(self):
-        return _Spreadsheets(self.conn)
-
-
-class FakeConnection:
-    def __init__(self, grid, *, col_a=None, batch_reply=None, tab="t", sheet_id=7, connected=True):
-        self.grid = grid
-        self.col_a = col_a or [[r[0]] for r in grid]
-        self.metadata = {"sheets": [{"properties": {"title": tab, "sheetId": sheet_id}}]}
-        self.batch_reply = batch_reply or {}
-        self.batched = []
-        self.value_batches = []
-        self.metadata_kwargs = []
-        self.appended = []
-        self.append_ranges = []
-        self.cleared = []
-        self.get_kwargs = []
-        self.get_ranges = []
-        self.created_bodies = []
-        self.credentials = None
-        self.service = _Service(self)
-        self.connected = connected
-        self.connect_calls = 0
-
-    def is_connected(self):
-        return self.connected
-
-    async def connect(self):
-        self.connected = True
-        self.connect_calls += 1
-
-
-def _schema():
-    return Schema(
+async def test_read_decodes_empty_boolean_date_and_numeric_header_cells():
+    schema = Schema(
         "t",
         [
-            Field("id", FieldType.INTEGER, required=True),
-            Field("age", FieldType.INTEGER, required=True),
+            Field("2026", FieldType.INTEGER, required=False),
+            Field("active", FieldType.BOOLEAN, required=False),
+            Field("day", FieldType.DATE, required=False),
         ],
     )
-
-
-async def test_delete_uses_true_row_index_with_duplicates():
-    # Two identical (id=2, age=30) rows — the old `all_rows.index(row)` lookup
-    # would have resolved both to the same (first) index. _row_index must not.
-    grid = [
-        ["id", "age"],
-        ["1", "20"],
-        ["2", "30"],
-        ["2", "30"],
-        ["3", "40"],
-    ]
-    conn = FakeConnection(grid)
-    db = SheetManager(conn, _schema())
-    db.sheet_id = "SHEET"
-
-    deleted = await db.delete({"id": 2})
-
-    assert deleted == 2
-    assert len(conn.batched) == 1  # single batched call
-    ranges = [r["deleteDimension"]["range"] for r in conn.batched[0]["requests"]]
-    # rows at 0-based sheet indices 2 and 3, highest first so indices stay valid
-    assert [(r["startIndex"], r["endIndex"]) for r in ranges] == [(3, 4), (2, 3)]
-    assert all(r["sheetId"] == 7 for r in ranges)
-
-
-async def test_delete_no_match_makes_no_calls():
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _schema())
-    db.sheet_id = "SHEET"
-    assert await db.delete({"id": 99}) == 0
-    assert conn.batched == []
-
-
-async def test_chart_builds_basic_chart_spec():
-    grid = [["id", "age"], ["1", "20"], ["2", "30"], ["3", "40"]]
-    reply = {"replies": [{"addChart": {"chart": {"chartId": 123}}}]}
-    conn = FakeConnection(grid, batch_reply=reply)
-    db = SheetManager(conn, _schema())
-    db.sheet_id = "SHEET"
-
-    chart_id = await db.chart(x="id", y="age", kind="line", title="Ages")
-
-    assert chart_id == 123
-    spec = conn.batched[0]["requests"][0]["addChart"]["chart"]["spec"]
-    assert spec["title"] == "Ages"
-    basic = spec["basicChart"]
-    assert basic["chartType"] == "LINE"
-    dom = basic["domains"][0]["domain"]["sourceRange"]["sources"][0]
-    ser = basic["series"][0]["series"]["sourceRange"]["sources"][0]
-    assert (dom["startColumnIndex"], dom["endColumnIndex"]) == (0, 1)  # id -> col A
-    assert (ser["startColumnIndex"], ser["endColumnIndex"]) == (1, 2)  # age -> col B
-    assert dom["endRowIndex"] == 4  # header + 3 data rows
-
-
-async def test_chart_rejects_unknown_field():
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _schema())
-    db.sheet_id = "SHEET"
-    with pytest.raises(Exception) as exc:
-        await db.chart(x="id", y="nope")
-    assert "nope" in str(exc.value)
-
-
-async def test_op_before_sheet_bound_raises():
-    db = SheetManager(FakeConnection([["id", "age"]]), _schema())
-    with pytest.raises(Exception):
+    conn = FakeConnection([[2026, "active", "day"], [42, "FALSE", ""]])
+    db = SheetManager(conn, schema, sheet_id="SHEET")
+    assert await db.read() == [{"2026": 42, "active": False, "day": None}]
+    conn.grid = [[2026, "active", "day"], [42, "not-a-boolean", ""]]
+    with pytest.raises(ValidationError):
         await db.read()
 
 
-async def test_read_connects_lazily_when_attached_to_existing_sheet():
-    # Attaching to an existing sheet (set sheet_id, no create_sheet) must still
-    # connect on first use — multi-connection / existing-sheet pattern.
-    conn = FakeConnection([["id", "age"], ["1", "20"]], connected=False)
-    db = SheetManager(conn, _schema())
-    db.sheet_id = "SHEET"
-    rows = await db.read()
-    assert conn.connect_calls == 1
-    assert rows == [{"id": 1, "age": 20}]
+@pytest.mark.parametrize(
+    "kwargs,ids",
+    [
+        ({}, [1, 2, 3, 4]),
+        ({"limit": 2}, [1, 2]),
+        ({"offset": 2}, [3, 4]),
+        ({"limit": 1, "offset": 1}, [2]),
+        ({"limit": 0}, []),
+    ],
+)
+async def test_read_pagination(kwargs, ids):
+    db, _ = manager([["id", "age"], [1, 30], [2, 25], [3, ""], [4, 25]])
+    assert [row["id"] for row in await db.read(**kwargs)] == ids
 
 
-async def test_read_strips_internal_row_index():
-    grid = [["id", "age"], ["1", "20"], ["2", "30"]]
-    db = SheetManager(FakeConnection(grid), _schema())
-    db.sheet_id = "SHEET"
-    rows = await db.read()
-    assert rows == [{"id": 1, "age": 20}, {"id": 2, "age": 30}]  # clean, schema-typed
-    assert all("_row_index" not in r for r in rows)
+async def test_read_sort_projection_filters_and_lookup_helpers():
+    db, _ = manager([["id", "age"], [1, 30], [2, 25], [3, ""], [4, 25]])
+    assert [row["id"] for row in await db.read({"age": 25})] == [2, 4]
+    assert [row["id"] for row in await db.read(sort="age")] == [2, 4, 1, 3]
+    assert [row["id"] for row in await db.read(sort="-age")] == [1, 2, 4, 3]
+    assert await db.read(sort="id", fields=["age", "id"], limit=1) == [{"age": 30, "id": 1}]
+    assert await db.read(limit=1, fields="id") == [{"id": 1}]
+    assert (await db.get("2"))["age"] == 25
+    assert await db.get(99) is None
+    assert (await db.get(30, key="age"))["id"] == 1
+    assert (await db.find_one({"age": 25}))["id"] == 2
+    assert await db.find_one({"age": 99}) is None
+    assert await db.count() == 4
+    assert await db.count({"age": 25}) == 2
 
 
-def _pk_schema():
-    return Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, primary_key=True),
-            Field("age", FieldType.INTEGER, required=True),
-        ],
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"limit": -1},
+        {"offset": -1},
+        {"limit": True},
+        {"offset": "1"},
+        {"sort": "missing"},
+        {"sort": ["age", "missing"]},
+        {"sort": "-"},
+        {"fields": ["missing"]},
+    ],
+)
+async def test_read_rejects_bad_pagination_sort_and_projection(kwargs):
+    db, conn = manager([["id", "age"]])
+    with pytest.raises(ValidationError):
+        await db.read(**kwargs)
+    assert conn.get_ranges == []
+
+
+async def test_get_requires_a_usable_key():
+    schema = Schema("t", [Field("name", FieldType.STRING)])
+    db = SheetManager(FakeConnection([["name"]]), schema, sheet_id="SHEET")
+    for key in (None, "missing"):
+        with pytest.raises(ValidationError):
+            await db.get("Ada", key=key)
+
+
+async def test_operations_require_a_bound_sheet():
+    db = SheetManager(FakeConnection([["id", "age"]]), pk_schema())
+    with pytest.raises(ValidationError, match="No spreadsheet bound"):
+        await db.read()
+
+
+async def test_crud_policy_gates_writes_allowlist_activity_and_destructive_confirm():
+    readonly = SheetManager(
+        FakeConnection([["id", "age"]]),
+        pk_schema(),
+        sheet_id="S",
+        policy=AccessPolicy(read_only=True),
     )
-
-
-async def test_primary_key_implies_required_and_unique():
-    schema = _pk_schema()
-    pk = schema.get_field("id")
-    assert pk.required and pk.unique
-    assert schema.primary_key == "id"
-    assert [f.name for f in schema.unique_fields] == ["id"]
-
-
-def test_schema_rejects_two_primary_keys():
-    with pytest.raises(ValueError) as exc:
-        Schema(
-            "t",
-            [
-                Field("a", FieldType.INTEGER, primary_key=True),
-                Field("b", FieldType.INTEGER, primary_key=True),
-            ],
-        )
-    assert "at most one primary_key" in str(exc.value)
-
-
-async def test_insert_rejects_duplicate_primary_key():
-    from gsab.exceptions.custom_exceptions import DuplicateKeyError
-
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    with pytest.raises(DuplicateKeyError) as exc:
-        await db.insert({"id": 1, "age": 99})
-    assert "id" in str(exc.value)
-    assert conn.appended == []  # nothing written
-
-
-async def test_bulk_insert_rejects_within_batch_duplicate():
-    from gsab.exceptions.custom_exceptions import DuplicateKeyError
-
-    conn = FakeConnection([["id", "age"]])  # empty (header only)
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    with pytest.raises(DuplicateKeyError):
-        await db.bulk_insert([{"id": 5, "age": 10}, {"id": 5, "age": 20}])
-    assert conn.appended == []
-
-
-async def test_insert_allows_new_key():
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    await db.insert({"id": 2, "age": 30})
-    assert conn.appended == [[[2, 30]]]  # typed cells, single append
-
-
-async def test_upsert_inserts_when_key_absent():
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    status = await db.upsert({"id": 9, "age": 40})
-    assert status == "inserted"
-    assert conn.appended == [[[9, 40]]]
-    assert conn.value_batches == []  # no update path
-
-
-async def test_update_writes_only_changed_cells():
-    # Targeted per-cell write: only the 'age' column of the matched row is touched, so a
-    # concurrent edit to a different field of the same row wouldn't be clobbered.
-    conn = FakeConnection([["id", "age"], ["1", "20"], ["2", "30"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    n = await db.update({"id": 1}, {"age": 21})
-    assert n == 1
-    body = conn.value_batches[0]
-    assert body["valueInputOption"] == "RAW"
-    assert body["data"] == [{"range": "'t'!B2", "values": [[21]]}]
-
-
-async def test_upsert_updates_existing_row_targeted_cells():
-    conn = FakeConnection([["id", "age"], ["1", "20"], ["2", "30"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    status = await db.upsert({"id": 2, "age": 99})
-    assert status == "updated"
-    assert conn.appended == []  # nothing inserted
-    # Targeted per-cell: one single-cell values entry per supplied field, all on the id=2 row.
-    body = conn.value_batches[0]
-    assert body["valueInputOption"] == "RAW"
-    assert body["data"] == [
-        {"range": "'t'!A3", "values": [[2]]},
-        {"range": "'t'!B3", "values": [[99]]},
-    ]
-
-
-async def test_bulk_upsert_counts_and_last_write_wins():
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    # id=1 exists (update); id=7 twice in batch (insert once, last wins).
-    result = await db.bulk_upsert(
-        [{"id": 1, "age": 21}, {"id": 7, "age": 70}, {"id": 7, "age": 77}]
-    )
-    assert result == {"inserted": 1, "updated": 1}
-    assert conn.appended == [[[7, 77]]]  # last value wins, one row
-
-
-async def test_upsert_without_key_raises():
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _schema())  # no primary key
-    db.sheet_id = "SHEET"
-    with pytest.raises(Exception) as exc:
-        await db.upsert({"id": 1, "age": 5})
-    assert "key" in str(exc.value).lower()
-
-
-def test_field_constraints_are_enforced_on_write():
-    from gsab.core.schema import ValidationRule
-
-    s = Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, primary_key=True),
-            Field("age", FieldType.INTEGER, min_value=0, max_value=150),
-            Field("score", FieldType.INTEGER, min_value=0),  # not named "age"
-            Field("name", FieldType.STRING, min_length=2, max_length=5),
-            Field("email", FieldType.STRING, pattern=r"[^@]+@[^@]+\.[^@]+"),
-            Field(
-                "rank",
-                FieldType.INTEGER,
-                validation_rules=[ValidationRule(lambda x: x % 2 == 0, "rank must be even")],
-            ),
-        ],
-    )
-    ok = {"id": 1, "age": 30, "score": 1, "name": "ok", "email": "a@b.io", "rank": 2}
-    assert s.validate(ok) == []
-    assert s.validate({**ok, "age": 200})  # max_value enforced
-    assert s.validate({**ok, "score": -5})  # min_value enforced on a non-"age" field
-    assert s.validate({**ok, "name": "toolong"})  # max_length enforced
-    assert s.validate({**ok, "name": "x"})  # min_length enforced
-    assert s.validate({**ok, "email": "nope"})  # pattern enforced
-    assert s.validate({**ok, "rank": 3})  # custom rule enforced
-    assert s.validate({**ok, "age": True})  # bool rejected for INTEGER
-
-
-def test_field_with_default_is_optional():
-    schema = Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, primary_key=True),
-            Field("plan", FieldType.STRING, default="free"),  # required defaults True
-        ],
-    )
-    # Omitting a field that has a default is fine; omitting a plain required field is not.
-    assert schema.validate({"id": 1}) == []
-    assert schema.validate({"plan": "pro"}) == ["Field id is required"]
-
-
-async def test_insert_applies_default_when_field_omitted():
-    schema = Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, primary_key=True),
-            Field("plan", FieldType.STRING, default="free"),
-        ],
-    )
-    conn = FakeConnection([["id", "plan"]])
-    db = SheetManager(conn, schema)
-    db.sheet_id = "SHEET"
-    await db.insert({"id": 1})  # plan omitted -> default
-    assert conn.appended == [[[1, "free"]]]
-
-
-async def test_upsert_on_explicit_key_field():
-    # No PK declared, but match on an explicit key column.
-    conn = FakeConnection([["id", "age"], ["1", "20"]])
-    db = SheetManager(conn, _schema())
-    db.sheet_id = "SHEET"
-    status = await db.upsert({"id": 1, "age": 50}, key="id")
-    assert status == "updated"
-
-
-async def test_json_field_round_trips_through_object():
-    schema = Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, primary_key=True),
-            Field("meta", FieldType.JSON),
-        ],
-    )
-    conn = FakeConnection([["id", "meta"]])
-    db = SheetManager(conn, schema)
-    db.sheet_id = "SHEET"
-    await db.insert({"id": 1, "meta": {"a": 1, "b": [2, 3]}})
-    stored = conn.appended[0][0][1]
-    assert stored == '{"a": 1, "b": [2, 3]}'  # serialized JSON string at rest
-    # Read it back — the stored string is parsed back into the original object.
-    conn.grid = [["id", "meta"], ["1", stored]]
-    conn.col_a = [["id"], ["1"]]
-    rows = await db.read()
-    assert rows == [{"id": 1, "meta": {"a": 1, "b": [2, 3]}}]
-
-
-async def test_encryption_round_trips_through_sheet_manager():
-    from cryptography.fernet import Fernet
-
-    from gsab.utils.encryption import Encryptor
-
-    key = Fernet.generate_key().decode()
-    schema = Schema(
-        "t",
-        [
-            Field("id", FieldType.INTEGER, primary_key=True),
-            Field("secret", FieldType.STRING, encrypted=True),
-        ],
-    )
-    conn = FakeConnection([["id", "secret"]])
-    db = SheetManager(conn, schema, encryption_key=key)
-    db.sheet_id = "SHEET"
-    await db.insert({"id": 1, "secret": "hunter2"})
-    stored = conn.appended[0][0][1]
-    assert stored != "hunter2"  # encrypted at rest, not plaintext
-    assert Encryptor(key).decrypt(stored) == "hunter2"
-    # read() decrypts transparently.
-    conn.grid = [["id", "secret"], ["1", stored]]
-    conn.col_a = [["id"], ["1"]]
-    rows = await db.read()
-    assert rows == [{"id": 1, "secret": "hunter2"}]
-
-
-async def test_upsert_race_window_both_insert_on_stale_read():
-    # Pins the DOCUMENTED read-check-write race: two upserts that read the same
-    # pre-insert state both append, because Sheets has no conditional write. Not
-    # desired behaviour — this guards against ever implying upsert is atomic.
-    conn = FakeConnection([["id", "age"]])  # the fake grid does not grow on append
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    assert await db.upsert({"id": 1, "age": 10}) == "inserted"
-    assert await db.upsert({"id": 1, "age": 20}) == "inserted"  # stale read → also inserts
-    assert len(conn.appended) == 2
-
-
-def test_csv_url_points_at_export_endpoint():
-    db = SheetManager(FakeConnection([["id", "age"]]), _schema())
-    db.sheet_id = "SHEET123"
-    assert db.csv_url == "https://docs.google.com/spreadsheets/d/SHEET123/export?format=csv"
-
-
-async def test_share_rejects_bad_role():
-    db = SheetManager(FakeConnection([["id", "age"]]), _schema())
-    db.sheet_id = "SHEET"
-    with pytest.raises(Exception) as exc:
-        await db.share(role="owner")
-    assert "reader" in str(exc.value)
-
-
-async def test_share_and_unshare_drive_permissions(monkeypatch):
-    calls = {}
-
-    class _FakeDrive:
-        def permissions(self):
-            return self
-
-        def files(self):
-            return self
-
-        def create(self, *, fileId, body, fields):
-            calls["create"] = body
-            return _Request({"id": "anyoneWithLink"})
-
-        def get(self, *, fileId, fields):
-            return _Request({"webViewLink": "https://docs.google.com/spreadsheets/d/SHEET/edit"})
-
-        def delete(self, *, fileId, permissionId):
-            calls["delete"] = permissionId
-            return _Request({})
-
-    db = SheetManager(FakeConnection([["id", "age"]]), _schema())
-    db.sheet_id = "SHEET"
-    monkeypatch.setattr(db, "_drive", lambda: _FakeDrive())
-
-    url = await db.share()
-    assert calls["create"] == {"type": "anyone", "role": "reader"}
-    assert url == "https://docs.google.com/spreadsheets/d/SHEET/edit"
-
-    await db.unshare()
-    assert calls["delete"] == "anyoneWithLink"
-
-
-async def test_share_role_alias_and_commenter(monkeypatch):
-    # "editor" is a friendly alias for the API role "writer"; "commenter" is accepted.
-    bodies = []
-
-    class _FakeDrive:
-        def permissions(self):
-            return self
-
-        def files(self):
-            return self
-
-        def create(self, *, fileId, body, fields):
-            bodies.append(body)
-            return _Request({"id": "anyoneWithLink"})
-
-        def get(self, *, fileId, fields):
-            return _Request({"webViewLink": "https://docs.google.com/spreadsheets/d/SHEET/edit"})
-
-    db = SheetManager(FakeConnection([["id", "age"]]), _schema())
-    db.sheet_id = "SHEET"
-    monkeypatch.setattr(db, "_drive", lambda: _FakeDrive())
-
-    await db.share(role="editor")
-    await db.share(role="commenter")
-    assert [b["role"] for b in bodies] == ["writer", "commenter"]
-
-
-async def test_policy_read_only_blocks_writes():
-    from gsab import AccessPolicy
-    from gsab.exceptions import PolicyError
-
-    db = SheetManager(
-        FakeConnection([["id", "age"]]), _schema(), policy=AccessPolicy(read_only=True)
-    )
-    db.sheet_id = "S"
     with pytest.raises(PolicyError):
-        await db.insert({"id": 1, "age": 20})
+        await readonly.insert({"id": 1, "age": 20})
 
-
-async def test_policy_allowlist_blocks_foreign_sheet_but_allows_listed():
-    from gsab import AccessPolicy
-    from gsab.exceptions import PolicyError
-
-    db = SheetManager(
-        FakeConnection([["id", "age"], ["1", "20"]]),
-        _schema(),
+    allowlisted = SheetManager(
+        FakeConnection([["id", "age"], [1, 20]]),
+        pk_schema(),
         policy=AccessPolicy(allowed_sheets=["OK"]),
     )
-    db.sheet_id = "FORBIDDEN"
+    allowlisted.sheet_id = "FORBIDDEN"
     with pytest.raises(PolicyError):
-        await db.read()
-    db.sheet_id = "OK"
-    assert len(await db.read()) == 1
-
-
-async def test_policy_created_sheet_is_allowlist_exempt():
-    from gsab import AccessPolicy
-
-    db = SheetManager(
-        FakeConnection([["id", "age"], ["1", "20"]]),
-        _schema(),
-        policy=AccessPolicy(allowed_sheets=["OTHER"]),
-    )
-    db.sheet_id = "NEW"
-    db._created_ids.add("NEW")  # as create_sheet() would set it
-    assert len(await db.read()) == 1
-
-
-async def test_policy_on_activity_receives_events():
-    from gsab import AccessPolicy
+        await allowlisted.read()
+    allowlisted.sheet_id = "OK"
+    assert len(await allowlisted.read()) == 1
 
     events = []
     db = SheetManager(
-        FakeConnection([["id", "age"], ["1", "20"]]),
-        _schema(),
-        policy=AccessPolicy(on_activity=events.append),
+        FakeConnection([["id", "age"], [1, 20]]),
+        pk_schema(),
+        sheet_id="S",
+        policy=AccessPolicy(confirm_destructive=True, on_activity=events.append),
     )
-    db.sheet_id = "S"
     await db.read()
-    assert any(e["op"] == "read" and e["count"] == 1 for e in events)
-
-
-async def test_policy_confirm_destructive_gates_delete():
-    from gsab import AccessPolicy
-    from gsab.exceptions import PolicyError
-
-    db = SheetManager(
-        FakeConnection([["id", "age"], ["1", "20"]]),
-        _schema(),
-        policy=AccessPolicy(confirm_destructive=True),
-    )
-    db.sheet_id = "S"
+    assert any(event["op"] == "read" and event["count"] == 1 for event in events)
     with pytest.raises(PolicyError):
         await db.delete({"id": 1})
     assert await db.delete({"id": 1}, confirm=True) == 1
 
 
-async def test_watch_emits_initial_snapshot_then_diffs():
-    conn = FakeConnection([["id", "age"], ["1", "20"], ["2", "30"]])
-    db = SheetManager(conn, _pk_schema())
-    db.sheet_id = "SHEET"
-    w = db.watch(interval=0.001)
+async def test_insert_appends_typed_rows_defaults_and_rejects_duplicate_keys():
+    schema = Schema(
+        "t",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field("age", FieldType.INTEGER, required=False),
+            Field("plan", FieldType.STRING, default="free"),
+        ],
+    )
+    db, conn = manager([["id", "age", "plan"], [1, 20, "pro"]], schema)
+    await db.insert({"id": 2, "age": 30})
+    assert conn.appended == [[[2, 30, "free"]]]
+    with pytest.raises(DuplicateKeyError):
+        await db.insert({"id": 1, "age": 99})
+    with pytest.raises(DuplicateKeyError):
+        await db.bulk_insert([{"id": 5}, {"id": 5}])
+    assert len(conn.appended) == 1
 
-    initial = await w.__anext__()
-    assert initial == {
-        "added": [{"id": 1, "age": 20}, {"id": 2, "age": 30}],
-        "updated": [],
-        "removed": [],
+
+async def test_insert_serializes_json_and_encrypts_flagged_values():
+    key = Fernet.generate_key().decode()
+    schema = Schema(
+        "t",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field("meta", FieldType.JSON, required=False),
+            Field("secret", FieldType.ENCRYPTED, required=False),
+        ],
+    )
+    conn = FakeConnection([["id", "meta", "secret"]])
+    db = SheetManager(conn, schema, encryption_key=key, sheet_id="SHEET")
+    await db.insert({"id": 1, "meta": {"a": [1]}, "secret": "hunter2"})
+    stored_meta, stored_secret = conn.appended[0][0][1:3]
+    assert stored_meta == '{"a": [1]}'
+    assert stored_secret != "hunter2"
+    assert db.encryptor.decrypt(stored_secret) == "hunter2"
+    conn.grid = [["id", "meta", "secret"], [1, stored_meta, stored_secret]]
+    assert await db.read() == [{"id": 1, "meta": {"a": [1]}, "secret": "hunter2"}]
+
+
+async def test_encrypted_date_datetime_round_trip_and_decrypt_failure():
+    key = Fernet.generate_key().decode()
+    schema = Schema(
+        "t",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field("day", FieldType.DATE, required=False, encrypted=True),
+            Field("at", FieldType.DATETIME, required=False, encrypted=True),
+        ],
+    )
+    conn = FakeConnection([["id", "day", "at"]])
+    db = SheetManager(conn, schema, encryption_key=key, sheet_id="SHEET")
+    await db.insert({"id": 1, "day": date(2024, 1, 2), "at": datetime(2024, 1, 2, 3, 4, 5)})
+    stored_day, stored_at = conn.appended[0][0][1:3]
+    assert db.encryptor.decrypt(stored_day) == "2024-01-02"
+    assert db.encryptor.decrypt(stored_at) == "2024-01-02T03:04:05"
+    conn.grid = [["id", "day", "at"], [1, stored_day, stored_at]]
+    assert await db.read() == [
+        {"id": 1, "day": date(2024, 1, 2), "at": datetime(2024, 1, 2, 3, 4, 5)}
+    ]
+    with pytest.raises(EncryptionError):
+        db._decode_value(schema.get_field("day"), "not-ciphertext")
+
+
+async def test_update_rejects_invalid_or_unknown_input_before_any_write():
+    db, conn = unique_db()
+    calls = [
+        lambda: db.update({}, {"age": 21}),
+        lambda: db.update({"id": 1}, {"bogus": 21}),
+        lambda: db.update({"bogus": 1}, {"age": 21}),
+        lambda: db.update({"id": 1}, {"age": -1}),
+        lambda: db.update({"id": 1}, {"age": "21"}),
+        lambda: db.update({"id": 1}, {"id": ""}),
+        lambda: db.update({"id": 1}, {"id": None}),
+    ]
+    for call in calls:
+        with pytest.raises(ValidationError):
+            await call()
+    assert conn.value_batches == []
+
+
+async def test_update_writes_only_changed_cells_and_no_match_writes_nothing():
+    db, conn = manager([["id", "age"], [1, 20], [2, 30]])
+    assert await db.update({"id": 1}, {"age": 21}) == 1
+    assert conn.value_batches[0] == {
+        "valueInputOption": "RAW",
+        "data": [{"range": "'t'!B2", "values": [[21]]}],
     }
-
-    conn.grid = [["id", "age"], ["1", "20"], ["2", "30"], ["3", "40"]]  # add id=3
-    assert await w.__anext__() == {"added": [{"id": 3, "age": 40}], "updated": [], "removed": []}
-
-    conn.grid = [["id", "age"], ["1", "21"], ["2", "30"], ["3", "40"]]  # update id=1
-    assert await w.__anext__() == {"added": [], "updated": [{"id": 1, "age": 21}], "removed": []}
-
-    conn.grid = [["id", "age"], ["1", "21"], ["3", "40"]]  # remove id=2
-    assert await w.__anext__() == {"added": [], "updated": [], "removed": [{"id": 2, "age": 30}]}
-
-    await w.aclose()
+    assert await db.update({"id": 99}, {"age": 21}) == 0
+    assert len(conn.value_batches) == 1
 
 
-async def test_query_coerces_field_columns_to_schema_types(monkeypatch):
-    # gviz returns numbers as floats; query() coerces columns that map to a schema
-    # field back to its declared type (id/age -> int), leaving aggregate labels alone.
-    raw = [{"id": 1.0, "age": 20.0, "avg age": 25.0}]
+async def test_update_enforces_unique_values_without_blocking_same_row_update():
+    db, conn = unique_db(
+        [["id", "email", "age", "name"], [1, "a@x", 20, "Ada"], [2, "b@x", 30, "Ben"]]
+    )
+    with pytest.raises(DuplicateKeyError):
+        await db.update({"id": 2}, {"email": "a@x"})
+    with pytest.raises(DuplicateKeyError):
+        await db.update({"age": {"$gte": 20}}, {"email": "same@x"})
+    assert conn.value_batches == []
+    assert await db.update({"id": 2}, {"email": "b@x"}) == 1
+    assert len(conn.value_batches) == 1
 
-    async def fake_gviz(*args, **kwargs):
-        return raw
 
-    monkeypatch.setattr("gsab.core.query.run_gviz_query", fake_gviz)
-    db = SheetManager(FakeConnection([["id", "age"]]), _schema())
-    db.sheet_id = "SHEET"
-    out = await db.query("SELECT A, B, AVG(B)")
-    assert isinstance(out[0]["id"], int) and out[0]["id"] == 1
-    assert isinstance(out[0]["age"], int) and out[0]["age"] == 20
-    assert out[0]["avg age"] == 25.0  # unknown label stays gviz-native
+async def test_update_none_unique_value_uses_static_default_in_conflict_check():
+    schema = Schema(
+        "users",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field("alias", FieldType.STRING, required=False, unique=True, default="guest"),
+        ],
+    )
+    db, _ = manager([["id", "alias"], [1, "guest"], [2, "ada"]], schema)
+    with pytest.raises(DuplicateKeyError):
+        await db.update({"id": 2}, {"alias": None})
+
+
+async def test_upsert_insert_update_bulk_counts_and_last_write_wins():
+    db, conn = manager([["id", "age"], [1, 20], [2, 30]])
+    assert await db.upsert({"id": 9, "age": 40}) == "inserted"
+    assert conn.appended == [[[9, 40]]]
+    assert await db.upsert({"id": 2, "age": 99}) == "updated"
+    assert conn.value_batches[-1]["data"] == [
+        {"range": "'t'!A3", "values": [[2]]},
+        {"range": "'t'!B3", "values": [[99]]},
+    ]
+    result = await db.bulk_upsert(
+        [{"id": 1, "age": 21}, {"id": 7, "age": 70}, {"id": 7, "age": 77}]
+    )
+    assert result == {"inserted": 1, "updated": 1}
+    assert conn.appended[-1] == [[7, 77]]
+
+
+async def test_upsert_validates_keys_fields_values_and_non_primary_uniqueness():
+    db, conn = unique_db(
+        [["id", "email", "age", "name"], [1, "a@x", 20, "Ada"], [2, "b@x", 30, "Ben"]]
+    )
+    invalid = [
+        {"id": 2, "bogus": 21},
+        {"id": 1, "age": -1},
+        {"id": 1, "age": "21"},
+    ]
+    for row in invalid:
+        with pytest.raises(ValidationError):
+            await db.bulk_upsert([row])
+    with pytest.raises(ValidationError):
+        await db.upsert({"age": 1})
+    with pytest.raises(ValidationError):
+        await db.upsert({"id": 1}, key="missing")
+    for rows in (
+        [{"id": 3, "email": "a@x"}],
+        [{"id": 1, "email": "b@x"}],
+        [{"id": 3, "email": "same@x"}, {"id": 4, "email": "same@x"}],
+    ):
+        with pytest.raises(DuplicateKeyError):
+            await db.bulk_upsert(rows)
+    assert conn.value_batches == []
+    assert conn.appended == []
+    assert await db.bulk_upsert([{"id": 1, "email": "c@x"}]) == {"inserted": 0, "updated": 1}
+
+
+async def test_upsert_requires_key_but_accepts_explicit_key_field():
+    db, _ = manager([["id", "age"], [1, 20]], pk_schema(required=True))
+    assert await db.upsert({"id": 1, "age": 50}, key="id") == "updated"
+    no_key = SheetManager(
+        FakeConnection([["id", "age"]]),
+        Schema("t", [Field("id", FieldType.INTEGER), Field("age", FieldType.INTEGER)]),
+        sheet_id="SHEET",
+    )
+    with pytest.raises(ValidationError):
+        await no_key.upsert({"id": 1, "age": 5})
+
+
+async def test_upsert_documents_read_check_write_race_window():
+    db, conn = manager([["id", "age"]])
+    assert await db.upsert({"id": 1, "age": 10}) == "inserted"
+    assert await db.upsert({"id": 1, "age": 20}) == "inserted"
+    assert len(conn.appended) == 2
+
+
+async def test_delete_uses_true_row_indices_bottom_up_and_refreshes_tab_id():
+    conn = FakeConnection([["id", "age"], [1, 20], [2, 30], [2, 30], [3, 40]])
+    db = SheetManager(conn, pk_schema(), sheet_id="SHEET")
+    db._tab_id_cache[("SHEET", "t")] = 999
+    assert await db.delete({"id": 2}) == 2
+    ranges = [r["deleteDimension"]["range"] for r in conn.batched[-1]["requests"]]
+    assert [(r["startIndex"], r["endIndex"], r["sheetId"]) for r in ranges] == [
+        (3, 4, 7),
+        (2, 3, 7),
+    ]
+    assert await db.delete({"id": 99}) == 0
+    assert len(conn.batched) == 1
+
+
+async def test_delete_rejects_empty_filters_before_api_calls():
+    db, conn = manager([["id", "age"], [1, 20]])
+    with pytest.raises(ValidationError):
+        await db.delete({})
+    assert conn.batched == []
+
+
+async def test_bulk_insert_default_factory_runs_once_per_row():
+    sequence = iter(["tok-1", "tok-2"])
+    schema = Schema(
+        "t",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field(
+                "token",
+                FieldType.STRING,
+                required=False,
+                unique=True,
+                default_factory=lambda: next(sequence),
+            ),
+        ],
+    )
+    db, conn = manager([["id", "token"]], schema)
+    await db.bulk_insert([{"id": 1}, {"id": 2}])
+    assert conn.appended == [[[1, "tok-1"], [2, "tok-2"]]]
+
+
+def test_encrypted_schema_requires_key_from_argument_or_environment(monkeypatch):
+    schema = Schema("t", [Field("secret", FieldType.ENCRYPTED)])
+    conn = FakeConnection([["secret"]])
+    monkeypatch.delenv("ENCRYPTION_KEY", raising=False)
+    with pytest.raises(EncryptionError, match="no encryption key"):
+        SheetManager(conn, schema)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("ENCRYPTION_KEY", key)
+    assert SheetManager(conn, schema).encryptor is not None

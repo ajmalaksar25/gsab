@@ -1,15 +1,8 @@
-"""The GSAB access-control TUI — a terminal cockpit over ``AccessPolicy``.
-
-Launch with ``gsab tui`` (needs the ``tui`` extra). Edit a policy, probe what it would
-allow or block, save it as a JSON profile (the same profile ``gsab mcp --policy`` reads),
-and watch a live feed of the ``on_activity`` events any op emits.
-
-The policy on screen IS a real ``AccessPolicy`` object — its ``on_activity`` is wired to
-the feed, so a ``SheetManager(..., policy=console.policy)`` sharing it streams here too.
-"""
+"""The GSAB access-control TUI — a terminal cockpit over ``AccessPolicy``."""
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import fields
 from typing import Any, Dict, List, Optional
 
@@ -160,10 +153,8 @@ class PolicyConsole(App):
     # --- feed plumbing (post_message is thread-safe, so a worker SheetManager is fine) ---
 
     def _emit_to_feed(self, event: Dict[str, Any]) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self.post_message(ActivityLogged(format_event(event)))
-        except Exception:
-            pass
 
     @on(ActivityLogged)
     def _write_feed(self, msg: ActivityLogged) -> None:

@@ -1,9 +1,4 @@
-"""Translate Google API errors into friendly GSAB exceptions, with retry/backoff.
-
-``execute()`` wraps a Google API request: it retries transient failures (429, 403
-rate limits and 5xx) with exponential backoff, then maps any remaining error to a
-GSAB exception whose message tells the user — or an LLM agent — what to do next.
-"""
+"""Translate Google API errors into friendly GSAB exceptions, with retry/backoff."""
 
 from __future__ import annotations
 
@@ -208,33 +203,7 @@ async def execute(
     base_delay: float = 0.5,
     idempotent: bool = True,
 ):
-    """Run a Google API request, retrying transient errors with exponential backoff.
-
-    The blocking ``request.execute()`` runs in a worker thread, so awaiting this never
-    stalls the asyncio event loop. Real authorized googleapiclient requests are executed
-    with a per-call authorized HTTP transport because their shared httplib2 transport is
-    not thread-safe. Retries 429/5xx responses, 403 rate-limit errors, and transient
-    network failures (dropped connection, timeout, incomplete read) for idempotent ops.
-    For non-idempotent writes (``idempotent=False``, e.g. append or row deletion), only
-    pre-commit rate limits (429 / rate-limit 403) are retried — truncated responses or
-    5xx errors are never replayed so a committed write cannot apply twice.
-    ``Retry-After`` is honored and jitter is added to exponential backoff. Maps anything
-    that finally fails to a friendly GSAB exception, and a failed token refresh to
-    ``AuthError``.
-
-    Args:
-        request: a built Google API request (anything with ``.execute()``).
-        op: short label for logs, e.g. ``"read"`` or ``"insert"``.
-        retries: max retry attempts for transient failures.
-        base_delay: first backoff delay in seconds (doubles each attempt).
-        idempotent: whether replaying the request is safe after a network/5xx error.
-
-    Returns:
-        The request's parsed response.
-
-    Raises:
-        GSABError: a friendly, mapped exception on non-retryable or final failure.
-    """
+    """Run a Google API request, retrying transient errors with exponential backoff."""
     for attempt in range(retries + 1):
         try:
             return await asyncio.to_thread(_execute_blocking, request)

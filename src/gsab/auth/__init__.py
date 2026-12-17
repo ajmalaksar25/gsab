@@ -1,8 +1,4 @@
-"""Authentication for GSAB.
-
-`resolve_credentials` auto-detects the best available credential source;
-`login`/`logout`/`status` manage the interactive browser sign-in.
-"""
+"""Authentication for GSAB."""
 
 from .authenticator import GoogleAuthenticator  # back-compat (service account)
 from .resolver import (

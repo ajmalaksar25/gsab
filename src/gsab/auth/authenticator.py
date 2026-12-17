@@ -5,11 +5,7 @@ from ..exceptions.custom_exceptions import AuthError
 
 
 class AuthenticationError(AuthError):
-    """Authentication failed (legacy service-account path).
-
-    Subclasses ``AuthError`` (and thus ``GSABError``), so ``except AuthError`` /
-    ``except GSABError`` catch it like every other GSAB error.
-    """
+    """Authentication failed (legacy service-account path)."""
 
 
 class GoogleAuthenticator:
@@ -26,12 +22,7 @@ class GoogleAuthenticator:
         self.creds = None
 
     def authenticate(self):
-        """
-        Authenticate using service account credentials.
-
-        Returns:
-            Google OAuth2 credentials
-        """
+        """Authenticate using service account credentials."""
         try:
             self.creds = service_account.Credentials.from_service_account_file(
                 self.credentials_path, scopes=self.SCOPES

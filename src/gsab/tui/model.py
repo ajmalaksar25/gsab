@@ -1,8 +1,4 @@
-"""Pure, UI-free logic behind the AccessPolicy TUI.
-
-Kept free of any ``textual`` import so the offline test suite (and the 3.9 CI) can
-exercise the guardrail decisions without the optional ``tui`` extra installed.
-"""
+"""Pure, UI-free logic behind the AccessPolicy TUI."""
 
 from __future__ import annotations
 
@@ -53,23 +49,7 @@ def probe(
     confirm: bool = False,
     share_role: Optional[str] = None,
 ) -> Tuple[bool, str]:
-    """Decide whether ``op`` would be allowed under ``policy`` — no network, no side effects.
-
-    Runs the exact guardrail checks a ``SheetManager`` (and the MCP server) apply, in the
-    same order, so the TUI shows the real answer.
-
-    Args:
-        policy: the AccessPolicy to test against.
-        op: one of ``OPERATIONS``.
-        sheet_id: the spreadsheet id the op would touch (ignored for ``create_sheet``,
-            which always makes a fresh, allow-listed sheet).
-        confirm: the ``confirm=True`` a destructive op would be called with.
-        share_role: the role passed to ``share()`` (``None`` = the policy default).
-
-    Returns:
-        ``(allowed, detail)`` — ``detail`` is a short reason on allow, or the
-        ``PolicyError`` message explaining the block.
-    """
+    """Decide whether ``op`` would be allowed under ``policy`` — no network, no side effects."""
     op = op.lower()
     try:
         if op in WRITE_OPS:

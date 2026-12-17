@@ -1,9 +1,4 @@
-"""Runnable GSAB starter.
-
-    pip install gsab
-    gsab auth login        # one-time browser sign-in
-    python app.py
-"""
+"""Runnable GSAB starter."""
 
 import asyncio
 

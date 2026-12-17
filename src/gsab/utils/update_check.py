@@ -1,9 +1,4 @@
-"""A quiet, non-blocking "a newer gsab is out" notice for the CLI.
-
-Checks PyPI for the latest version at most once a day (cached in the config dir),
-prints a one-line notice to stderr if the installed version is behind, and never
-raises or blocks a command. Opt out with ``GSAB_NO_UPDATE_CHECK=1``.
-"""
+"""A quiet, non-blocking \"a newer gsab is out\" notice for the CLI."""
 
 from __future__ import annotations  # so `str | None` parses on Python 3.9
 

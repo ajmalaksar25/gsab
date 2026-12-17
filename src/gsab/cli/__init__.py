@@ -1,7 +1,4 @@
-"""GSAB command-line interface.
-
-Entry point declared in pyproject as ``gsab = "gsab.cli:app"``.
-"""
+"""GSAB command-line interface."""
 
 from __future__ import annotations
 

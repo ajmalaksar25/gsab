@@ -78,7 +78,7 @@ target-version = "py39"
 extend-exclude = ["src/gsab/templates", "src/gsab/cookbook", "src/gsab/skills"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B"]
+select = ["E", "F", "I", "B", "C4", "SIM", "ERA001"]
 ignore = ["B008"]  # Typer uses function calls (typer.Option(...)) in defaults
 
 [tool.ruff.lint.per-file-ignores]

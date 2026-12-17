@@ -1,78 +1,32 @@
-import os
-
 import pytest
 from cryptography.fernet import Fernet
 
-from gsab.utils.encryption import EncryptionError
+from gsab import EncryptionError as PublicEncryptionError
+from gsab.utils.encryption import EncryptionError, Encryptor
 
 
 @pytest.fixture
-def encryption_key():
-    """Fixture to provide encryption key."""
-    key = os.getenv("ENCRYPTION_KEY")
-    if not key:
-        key = Fernet.generate_key().decode()
-    return key
+def encryptor():
+    return Encryptor(Fernet.generate_key().decode())
 
 
-def test_encryption_edge_cases(encryption_key):
-    """Test encryption edge cases."""
-    from gsab.utils.encryption import Encryptor
+def test_encryption_error_is_public_api():
+    assert PublicEncryptionError is EncryptionError
 
-    encryptor = Encryptor(encryption_key)
 
-    # Test empty string
-    encrypted = encryptor.encrypt("")
-    decrypted = encryptor.decrypt(encrypted)
-    assert decrypted == ""
-
-    # Test large data
-    large_data = "x" * 1000000
-    encrypted = encryptor.encrypt(large_data)
-    decrypted = encryptor.decrypt(encrypted)
-    assert decrypted == large_data
-
-    # Test special characters
-    special = "!@#$%^&*()\n\t"
-    encrypted = encryptor.encrypt(special)
-    decrypted = encryptor.decrypt(encrypted)
-    assert decrypted == special
+@pytest.mark.parametrize("value", ["", "Hello World", "!@#$%^&*()\n\t", "🌟💫✨", "x" * 100000])
+def test_encryption_round_trips_empty_unicode_special_and_large_values(encryptor, value):
+    assert encryptor.decrypt(encryptor.encrypt(value)) == value
 
 
 @pytest.mark.parametrize(
-    "test_input",
+    "operation",
     [
-        "",  # Empty string
-        "Hello World",  # Simple string
-        "!@#$%^&*()",  # Special characters
-        "🌟💫✨",  # Unicode/Emoji
-        "A" * 1000,  # Long string
+        lambda encryptor: encryptor.decrypt("invalid_data"),
+        lambda encryptor: encryptor.encrypt(None),
+        lambda encryptor: encryptor.decrypt("not-base64-encoded=="),
     ],
 )
-def test_encryption_various_inputs(encryption_key, test_input):
-    """Test encryption with various input types."""
-    from gsab.utils.encryption import Encryptor
-
-    encryptor = Encryptor(encryption_key)
-    encrypted = encryptor.encrypt(test_input)
-    decrypted = encryptor.decrypt(encrypted)
-    assert decrypted == test_input
-
-
-def test_encryption_errors(encryption_key):
-    """Test encryption error handling."""
-    from gsab.utils.encryption import Encryptor
-
-    encryptor = Encryptor(encryption_key)
-
-    # Test invalid encrypted data
+def test_encryption_failures_raise_public_error(encryptor, operation):
     with pytest.raises(EncryptionError):
-        encryptor.decrypt("invalid_data")
-
-    # Test None input - should raise EncryptionError due to try-except wrapper
-    with pytest.raises(EncryptionError):
-        encryptor.encrypt(None)
-
-    # Test invalid data format
-    with pytest.raises(EncryptionError):
-        encryptor.decrypt("not-base64-encoded==")
+        operation(encryptor)

@@ -9,12 +9,7 @@ from ..exceptions.custom_exceptions import ConnectionError, GSABError
 
 
 class SheetConnection:
-    """Manages the connection to the Google Sheets API.
-
-    Credentials are auto-resolved (cached `gsab auth login` token -> gcloud ADC
-    -> service account). Inject your own with `credentials`, or point at a
-    service-account file with `service_account_file` for servers/CI.
-    """
+    """Manages the connection to the Google Sheets API."""
 
     def __init__(
         self,
@@ -53,12 +48,7 @@ class SheetConnection:
             raise ConnectionError(f"Failed to connect to Google Sheets API: {e}") from e
 
     def authorized_session(self):
-        """Return a persistent AuthorizedSession for gviz queries.
-
-        ``AuthorizedSession`` creation is cheap but not free; keeping one per connection
-        preserves Google-auth's connection pooling instead of opening a fresh session for
-        every server-side query.
-        """
+        """Return a persistent AuthorizedSession for gviz queries."""
         if self.credentials is None:
             raise ConnectionError("Not connected yet — call `await connection.connect()` first.")
         with self._authorized_session_lock:

@@ -1,13 +1,4 @@
-"""GSAB MCP server: expose a Google Sheet as a database to an MCP host.
-
-Tools let an agent create a sheet, then insert / read / update / delete / query /
-upsert / share it. Columns are treated as text (the agent works with strings); a
-created sheet may declare a ``primary_key`` to unlock enforced uniqueness + upsert.
-
-Auth uses the host's GSAB credentials (run ``gsab auth login`` once, or set
-``GSAB_SERVICE_ACCOUNT``). Start with ``gsab mcp`` — add ``--read-only`` to expose
-only the read / query tools (no writes, deletes or sharing).
-"""
+"""GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
 from dataclasses import replace
 from typing import Any, Dict, List, Optional
@@ -72,11 +63,7 @@ def _make_tools(state: _ServerState) -> Dict[str, tuple]:
     async def create_sheet(
         title: str, columns: List[str], primary_key: Optional[str] = None
     ) -> Dict[str, str]:
-        """Create a new Google Sheet (one tab) with these columns; return its id and URL.
-
-        Set ``primary_key`` to one of the columns to enforce uniqueness on that column and
-        enable ``upsert`` keyed on it. Returns ``{"sheet_id": ..., "url": ...}``.
-        """
+        """Create a new Google Sheet (one tab) with these columns; return its id and URL."""
         fields = [
             Field(c, FieldType.STRING, primary_key=True)
             if c == primary_key
@@ -102,9 +89,7 @@ def _make_tools(state: _ServerState) -> Dict[str, tuple]:
     async def read(
         sheet_id: str, filters: Optional[Dict[str, Any]] = None, limit: Optional[int] = None
     ) -> List[Dict[str, Any]]:
-        """Read rows as dicts. Optional ``filters`` = {column: value} (equality) or
-        {column: {op: value}} with ops $eq $ne $gt $gte $lt $lte $in $nin $contains $regex.
-        """
+        """Read rows as dicts, optionally filtered by equality or operator expressions."""
         db = await state.attach(sheet_id)
         rows = await db.read(filters)
         return rows[:limit] if limit is not None else rows
@@ -116,39 +101,23 @@ def _make_tools(state: _ServerState) -> Dict[str, tuple]:
         return f"updated {n} row(s)"
 
     async def delete(sheet_id: str, filters: Dict[str, Any], confirm: bool = False) -> str:
-        """Delete rows matching ``filters``. DESTRUCTIVE — permanently removes the matching
-        rows and cannot be undone, so double-check ``filters`` before calling. Policies that
-        require destructive confirmation also require ``confirm=True``.
-        """
+        """Delete rows matching filters; pass confirm=True when policy requires it."""
         db = await state.attach(sheet_id)
         n = await db.delete(filters, confirm=confirm)
         return f"Deleted {n} row(s) from '{db.schema.name}'. WARNING: permanent, cannot be undone."
 
     async def upsert(sheet_id: str, row: Dict[str, Any], key: Optional[str] = None) -> str:
-        """Insert ``row``, or update the existing row with the same key (insert-or-update).
-
-        ``key`` defaults to the sheet's primary key; pass a column name to match on it.
-        Returns "inserted" or "updated".
-        """
+        """Insert ``row``, or update the existing row with the same key (insert-or-update)."""
         db = await state.attach(sheet_id)
         return await db.upsert(_stringify_row(row), key=key)
 
     async def query(sheet_id: str, sql: str) -> List[Dict[str, Any]]:
-        """Run a server-side Google Visualization query. Columns are letters (A, B, ...).
-
-        Example: ``SELECT A, B WHERE C = 'pro' ORDER BY A DESC LIMIT 10``.
-        """
+        """Run a server-side Google Visualization query. Columns are letters (A, B, ...)."""
         db = await state.attach(sheet_id)
         return await db.query(sql)
 
     async def share(sheet_id: str, role: Optional[str] = None) -> Dict[str, str]:
-        """Make the sheet accessible to anyone with the link; return the shareable URL.
-
-        ``role`` is the public access level: ``"reader"`` (view-only), ``"commenter"``, or
-        ``"writer"`` (anyone with the link can EDIT — use with care). "editor" is accepted as
-        an alias for "writer". Omit it to use the policy's default; the policy may cap how
-        high it can go. Returns the view URL, the CSV-export URL, and the role applied.
-        """
+        """Make the sheet accessible to anyone with the link; return the shareable URL."""
         db = await state.attach(sheet_id)
         url = await db.share(role=role)
         return {"url": url, "csv_url": db.csv_url, "role": state.policy.resolve_share_role(role)}
@@ -160,12 +129,7 @@ def _make_tools(state: _ServerState) -> Dict[str, tuple]:
 
 
 def build_server(*, read_only: bool = False, policy: Optional[AccessPolicy] = None) -> FastMCP:
-    """Build the GSAB MCP server, bound to an AccessPolicy.
-
-    The policy guards every tool (allowed sheets, share-role cap, destructive confirm).
-    ``read_only=True`` (or a read-only policy) registers only the read / query tools —
-    a safe, look-but-don't-touch mode.
-    """
+    """Build the GSAB MCP server, bound to an AccessPolicy."""
     base_policy = policy or AccessPolicy()
     state = _ServerState(replace(base_policy, read_only=True) if read_only else base_policy)
     tools = _make_tools(state)

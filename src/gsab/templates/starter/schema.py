@@ -1,7 +1,4 @@
-"""Your GSAB table schema. One Schema = one sheet tab.
-
-Edit the fields, then `app.py` uses this to create and use your sheet.
-"""
+"""Your GSAB table schema. One Schema = one sheet tab."""
 
 from gsab import Field, FieldType, Schema
 

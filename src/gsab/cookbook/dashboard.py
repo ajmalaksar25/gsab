@@ -1,18 +1,4 @@
-"""Recipe: a tiny live dashboard over a sheet with Streamlit.
-
-A "connect a UI to your sheet" starter — an interactive, sortable, cross-filterable
-table (st.dataframe) plus a chart, refreshed from GSAB on each interaction. The
-closest Python analog to a TanStack-style data table with almost no code.
-
-    pip install "gsab[pandas]" streamlit
-    gsab cookbook show dashboard --out dashboard.py
-    # set SHEET_ID below (a sheet you created with GSAB), then:
-    streamlit run dashboard.py
-
-For a heavier, AG-Grid-grade table (grouping, pivoting), swap st.dataframe for
-`dash` + `dash-ag-grid`, or `nicegui`'s `ui.aggrid` — both render the same dicts
-that read()/query() return.
-"""
+"""Recipe: a tiny live dashboard over a sheet with Streamlit."""
 
 import asyncio
 

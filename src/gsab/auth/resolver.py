@@ -1,17 +1,8 @@
-"""Credential resolution for GSAB.
-
-Auto-detect order (first match wins):
-  1. Explicit service account  (arg / GSAB_SERVICE_ACCOUNT / GOOGLE_APPLICATION_CREDENTIALS)
-  2. Cached user token         (saved by ``gsab auth login``)
-  3. gcloud ADC                (``gcloud auth application-default login``)
-  4. Interactive browser OAuth (login only)
-
-Service accounts suit servers/CI; the cached-token + gcloud + browser tiers
-cover a person signing in on their own machine.
-"""
+"""Credential resolution for GSAB."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -83,12 +74,7 @@ _KEYRING_USER = "oauth-token"
 
 
 def _keyring():
-    """Return a usable keyring backend (OS keychain), or None to fall back to a file.
-
-    Set ``GSAB_NO_KEYRING=1`` to skip the OS keychain entirely and use the 0600 token
-    file. This avoids macOS Keychain re-prompting for the password on every command
-    (the prompt fires when the invoking binary isn't in the keychain item's ACL).
-    """
+    """Return a usable keyring backend (OS keychain), or None to fall back to a file."""
     if os.getenv("GSAB_NO_KEYRING") not in (None, "", "0"):
         return None
     try:
@@ -114,10 +100,8 @@ def _save(creds: Credentials) -> None:
         except Exception:
             pass
     CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
+    with contextlib.suppress(OSError):
         os.chmod(CONFIG_DIR, 0o700)
-    except OSError:
-        pass
     fd, temp_name = tempfile.mkstemp(prefix=".token.", dir=CONFIG_DIR)
     try:
         if hasattr(os, "fchmod"):
@@ -129,14 +113,10 @@ def _save(creds: Credentials) -> None:
         os.chmod(TOKEN_PATH, 0o600)
     except Exception:
         if fd >= 0:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(temp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -242,11 +222,7 @@ def resolve_credentials(
     service_account_file: Optional[str] = None,
     interactive: bool = False,
 ) -> Credentials:
-    """Resolve Google credentials from the best available source.
-
-    Raises :class:`AuthError` with actionable guidance when nothing is found
-    and ``interactive`` is False.
-    """
+    """Resolve Google credentials from the best available source."""
     sa = _service_account_file(service_account_file)
     if sa:
         return service_account.Credentials.from_service_account_file(sa, scopes=_scopes(scopes))
@@ -271,11 +247,7 @@ def resolve_credentials(
 
 
 def _load_client_config(path: str) -> dict:
-    """Read an OAuth client-secrets JSON file, tolerating a UTF-8 BOM.
-
-    google-auth-oauthlib's own loader uses plain ``json.load``, which rejects a
-    leading BOM (some editors/tools add one). Reading as ``utf-8-sig`` strips it.
-    """
+    """Read an OAuth client-secrets JSON file, tolerating a UTF-8 BOM."""
     try:
         with open(path, encoding="utf-8-sig") as f:
             return json.load(f)

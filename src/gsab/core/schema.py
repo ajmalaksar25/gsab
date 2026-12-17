@@ -45,14 +45,7 @@ def _parse_gviz_date(value: str) -> Optional[date]:
 
 
 class FieldType(Enum):
-    """Column data types.
-
-    Values are converted and validated on every write and coerced back on read:
-    ``INTEGER`` -> int, ``FLOAT`` -> float, ``BOOLEAN`` -> bool, ``DATE`` /
-    ``DATETIME`` -> date/datetime, ``JSON`` -> parsed object, ``STRING`` -> str.
-    ``ENCRYPTED`` is a legacy string type that implies ``encrypted=True``. A field
-    with ``encrypted=True`` is sealed (Fernet) before it reaches the sheet.
-    """
+    """Column data types."""
 
     STRING = "string"
     INTEGER = "integer"
@@ -74,27 +67,7 @@ class ValidationRule:
 
 @dataclass
 class Field:
-    """One column in a `Schema`.
-
-    Args:
-        name: the column header.
-        field_type: a `FieldType`.
-        required: reject writes that omit this field. Defaults to True, but a field
-            with a `default` is treated as optional (the default fills it in).
-        unique: enforce that values stay unique. Checked on `insert`/`upsert` with a
-            read-check-write (Sheets has no DB-level constraint), so a duplicate raises
-            `DuplicateKeyError`; concurrent writes of the same new value can still race.
-        primary_key: mark this field as the table's key. Implies `required` and `unique`,
-            and is the default key `upsert()` matches on. At most one per schema.
-        default: value used when the field is omitted on insert; setting it also makes
-            the field optional.
-        min_length / max_length: string-length bounds.
-        pattern: a regex the value must fully satisfy.
-        min_value / max_value: numeric bounds.
-        validation_rules: extra `ValidationRule` checks.
-        encrypted: seal the value with Fernet before writing; requires an
-            `encryption_key` on the `SheetManager`.
-    """
+    """One column in a `Schema`."""
 
     name: str
     field_type: FieldType
@@ -262,13 +235,6 @@ def _check_builder_names(
             )
 
 
-def _default_from_factory(factory: Callable[[], Any], owner: str, field_name: str) -> Any:
-    try:
-        return factory()
-    except Exception as e:
-        raise ValidationError(f"Could not build the default for {owner}.{field_name}: {e}") from e
-
-
 class Schema:
     """Defines the structure of a sheet."""
 
@@ -292,26 +258,7 @@ class Schema:
         unique: Union[str, Iterable[str]] = (),
         encrypted: Union[str, Iterable[str]] = (),
     ) -> "Schema":
-        """Build a schema from a standard-library dataclass class.
-
-        Type annotations map to field types: str, int, float, bool, date, datetime;
-        dict, list and Any become JSON. Optional[T] is optional. A dataclass default
-        (or default_factory) becomes the field default and makes it optional.
-
-        Args:
-            cls: a class decorated with ``@dataclass``.
-            name: tab/schema name (defaults to the dataclass name).
-            primary_key: field to mark as the primary key.
-            unique: field name(s) to enforce as unique.
-            encrypted: field name(s) to encrypt.
-
-        Returns:
-            A Schema with one Field per dataclass field, in declaration order.
-
-        Raises:
-            ValidationError: the class is not a dataclass, an annotation is unsupported,
-                or primary_key/unique/encrypted names a missing field.
-        """
+        """Build a schema from a standard-library dataclass class."""
         if not isinstance(cls, type) or not is_dataclass(cls):
             raise ValidationError(
                 "Schema.from_dataclass expects a class decorated with @dataclass."
@@ -363,26 +310,7 @@ class Schema:
         unique: Union[str, Iterable[str]] = (),
         encrypted: Union[str, Iterable[str]] = (),
     ) -> "Schema":
-        """Build a schema from a Pydantic v2 model class, without importing pydantic.
-
-        Uses the model's ``model_fields`` duck type. Types and defaults map the same way
-        as ``from_dataclass``; field constraints in metadata (min_length, max_length,
-        pattern, ge/gt/le/lt) are carried onto the GSAB fields.
-
-        Args:
-            model_cls: a Pydantic v2 BaseModel class (or a duck-typed equivalent).
-            name: tab/schema name (defaults to the model name).
-            primary_key: field to mark as the primary key.
-            unique: field name(s) to enforce as unique.
-            encrypted: field name(s) to encrypt.
-
-        Returns:
-            A Schema with one Field per model field.
-
-        Raises:
-            ValidationError: the class does not expose v2-style ``model_fields``, an
-                annotation is unsupported, or primary_key/unique/encrypted is unknown.
-        """
+        """Build a schema from a Pydantic v2 model class, without importing pydantic."""
         model_fields = getattr(model_cls, "model_fields", None)
         if not isinstance(model_cls, type) or not isinstance(model_fields, dict):
             raise ValidationError(
@@ -489,19 +417,7 @@ class Schema:
             )
 
     def validate_value(self, field_name: str, value: Any) -> List[str]:
-        """Validate one value against its field's type and constraints.
-
-        Checks the type, then every constraint on the field — ``min_value`` /
-        ``max_value``, ``min_length`` / ``max_length``, ``pattern`` and any custom
-        ``validation_rules`` (all carried as the field's ``validation_rules``).
-
-        Args:
-            field_name: Name of the field.
-            value: Value to validate.
-
-        Returns:
-            List of validation error messages (empty if valid).
-        """
+        """Validate one value against its field's type and constraints."""
         field = self._field_map.get(field_name)
         if not field:
             raise ValueError(f"Unknown field: {field_name}")
@@ -612,30 +528,12 @@ class Schema:
         return out
 
     def validate(self, data: Dict[str, Any]) -> List[str]:
-        """Validate a record against the schema (types + every field constraint).
-
-        A field with a `default` is optional — the default fills it on write, so
-        its absence is never an error.
-
-        Args:
-            data: Dictionary of field values to validate.
-
-        Returns:
-            List of validation error messages (empty if valid).
-        """
+        """Validate a record against the schema (types + every field constraint)."""
         errors = []
         for field in self.fields:
             errors.extend(self.validate_value(field.name, data.get(field.name)))
         return errors
 
     def get_field(self, field_name: str) -> Optional[Field]:
-        """
-        Get field by name.
-
-        Args:
-            field_name: Name of the field to retrieve
-
-        Returns:
-            Field object if found, None otherwise
-        """
+        """Get field by name."""
         return self._field_map.get(field_name)
