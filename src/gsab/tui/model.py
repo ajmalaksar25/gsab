@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 from ..core.policy import AccessPolicy
 from ..exceptions import PolicyError
@@ -44,11 +44,11 @@ DESTRUCTIVE_OPS = {"delete", "delete_sheet"}
 def probe(
     policy: AccessPolicy,
     op: str,
-    sheet_id: Optional[str] = None,
+    sheet_id: str | None = None,
     *,
     confirm: bool = False,
-    share_role: Optional[str] = None,
-) -> Tuple[bool, str]:
+    share_role: str | None = None,
+) -> tuple[bool, str]:
     """Decide whether ``op`` would be allowed under ``policy`` — no network, no side effects."""
     op = op.lower()
     try:
@@ -68,9 +68,9 @@ def probe(
         return False, str(e)
 
 
-def event_for(op: str, sheet_id: Optional[str], share_role: Optional[str]) -> Dict[str, Any]:
+def event_for(op: str, sheet_id: str | None, share_role: str | None) -> dict[str, Any]:
     """The activity event an allowed op would emit (what ``on_activity`` receives)."""
-    event: Dict[str, Any] = {"op": op}
+    event: dict[str, Any] = {"op": op}
     if sheet_id:
         event["sheet_id"] = sheet_id
     if op == "share" and share_role:
@@ -78,7 +78,7 @@ def event_for(op: str, sheet_id: Optional[str], share_role: Optional[str]) -> Di
     return event
 
 
-def format_event(event: Dict[str, Any]) -> str:
+def format_event(event: dict[str, Any]) -> str:
     """Render an ``on_activity`` event dict as one compact line for the feed."""
     op = event.get("op", "?")
     extras = [

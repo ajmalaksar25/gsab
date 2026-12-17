@@ -1,20 +1,13 @@
 import json
 import re
 import types
+from collections.abc import Callable, Iterable
 from dataclasses import MISSING, dataclass, is_dataclass
 from dataclasses import fields as dataclass_fields
 from datetime import date, datetime
 from enum import Enum
 from typing import (
     Any,
-    Callable,
-    Dict,
-    Iterable,
-    List,
-    Optional,
-    Set,
-    Tuple,
-    Type,
     Union,
     get_args,
     get_origin,
@@ -29,7 +22,7 @@ _GVIZ_DATE = re.compile(
 )
 
 
-def _parse_gviz_date(value: str) -> Optional[date]:
+def _parse_gviz_date(value: str) -> date | None:
     """Parse gviz's Date(...) literal (its month is 0-indexed) into date/datetime."""
     match = _GVIZ_DATE.fullmatch(value.strip())
     if not match:
@@ -75,18 +68,17 @@ class Field:
     unique: bool = False
     primary_key: bool = False
     default: Any = None
-    default_factory: Optional[Callable[[], Any]] = None
-    min_length: Optional[int] = None
-    max_length: Optional[int] = None
-    pattern: Optional[str] = None
-    min_value: Optional[Union[int, float]] = None
-    max_value: Optional[Union[int, float]] = None
-    validation_rules: Optional[List[ValidationRule]] = None
+    default_factory: Callable[[], Any] | None = None
+    min_length: int | None = None
+    max_length: int | None = None
+    pattern: str | None = None
+    min_value: int | float | None = None
+    max_value: int | float | None = None
+    validation_rules: list[ValidationRule] | None = None
     encrypted: bool = False
 
     def __post_init__(self):
         if self.primary_key:
-            # A primary key is required and unique by definition.
             self.required = True
             self.unique = True
         if self.field_type == FieldType.ENCRYPTED:
@@ -117,7 +109,6 @@ class Field:
         return self.default
 
     def _add_default_validations(self):
-        """Add default validation rules based on field type and constraints."""
         if self.min_length is not None:
             self.validation_rules.append(
                 ValidationRule(
@@ -165,7 +156,7 @@ if hasattr(types, "UnionType"):
 _NONE_TYPE = type(None)
 
 
-def _strip_optional(annotation: Any) -> Tuple[Any, bool]:
+def _strip_optional(annotation: Any) -> tuple[Any, bool]:
     """Return ``(inner annotation, was_optional)`` for Optional/union annotations."""
     origin = get_origin(annotation)
     if origin not in _UNION_ORIGINS:
@@ -206,7 +197,7 @@ def _field_type_for_annotation(annotation: Any, owner: str, field_name: str) -> 
     )
 
 
-def _name_set(values: Union[str, Iterable[str], None], label: str) -> Set[str]:
+def _name_set(values: str | Iterable[str] | None, label: str) -> set[str]:
     """Normalize a field-name iterable, accepting one string as a convenience."""
     if values is None:
         return set()
@@ -222,7 +213,7 @@ def _name_set(values: Union[str, Iterable[str], None], label: str) -> Set[str]:
 
 
 def _check_builder_names(
-    names: List[str], primary_key: Optional[str], unique: Set[str], encrypted: Set[str], owner: str
+    names: list[str], primary_key: str | None, unique: set[str], encrypted: set[str], owner: str
 ) -> None:
     known = set(names)
     if primary_key and primary_key not in known:
@@ -235,28 +226,264 @@ def _check_builder_names(
             )
 
 
+def _model_field_base(
+    field_name: str,
+    annotation: Any,
+    owner: str,
+    primary_key: str | None,
+    unique_names: set[str],
+    encrypted_names: set[str],
+) -> tuple[dict[str, Any], bool]:
+    annotation, optional = _strip_optional(annotation)
+    return (
+        {
+            "field_type": _field_type_for_annotation(annotation, owner, field_name),
+            "primary_key": field_name == primary_key,
+            "unique": field_name in unique_names,
+            "encrypted": field_name in encrypted_names,
+        },
+        optional,
+    )
+
+
+def _finish_model_schema(
+    schema_cls: type["Schema"],
+    owner: str,
+    name: str | None,
+    primary_key: str | None,
+    unique_names: set[str],
+    encrypted_names: set[str],
+    built: list[Field],
+) -> "Schema":
+    names = [field.name for field in built]
+    _check_builder_names(names, primary_key, unique_names, encrypted_names, owner)
+    return schema_cls(name or owner, built)
+
+
+def _dataclass_field(
+    dc_field,
+    hints: dict[str, Any],
+    owner: str,
+    primary_key: str | None,
+    unique_names: set[str],
+    encrypted_names: set[str],
+) -> Field:
+    base, optional = _model_field_base(
+        dc_field.name,
+        hints.get(dc_field.name, dc_field.type),
+        owner,
+        primary_key,
+        unique_names,
+        encrypted_names,
+    )
+    has_default = dc_field.default is not MISSING
+    default = dc_field.default if has_default else None
+    factory = getattr(dc_field, "default_factory", MISSING)
+    default_factory = None
+    if factory is not MISSING:
+        has_default = True
+        default_factory = factory
+    return Field(
+        dc_field.name,
+        required=not optional and not has_default,
+        default=default,
+        default_factory=default_factory,
+        **base,
+    )
+
+
+def _pydantic_required(info: Any) -> bool:
+    is_required = getattr(info, "is_required", None)
+    if callable(is_required):
+        return bool(is_required())
+    return bool(is_required) if is_required is not None else False
+
+
+def _pydantic_defaults(info: Any, required_by_model: bool) -> tuple[Any, Any]:
+    if required_by_model:
+        return None, None
+    factory = getattr(info, "default_factory", None)
+    if factory is not None:
+        return None, factory
+    return getattr(info, "default", None), None
+
+
+def _tighter_bound(current, value, comparator):
+    return value if current is None else comparator(current, value)
+
+
+def _pydantic_constraints(info: Any) -> dict[str, Any]:
+    constraints = {
+        "min_length": None,
+        "max_length": None,
+        "pattern": None,
+        "min_value": None,
+        "max_value": None,
+        "validation_rules": [],
+    }
+    for meta in getattr(info, "metadata", []) or []:
+        if (value := getattr(meta, "min_length", None)) is not None:
+            constraints["min_length"] = _tighter_bound(constraints["min_length"], value, max)
+        if (value := getattr(meta, "max_length", None)) is not None:
+            constraints["max_length"] = _tighter_bound(constraints["max_length"], value, min)
+        if (value := getattr(meta, "pattern", None)) is not None:
+            constraints["pattern"] = value
+        if (value := getattr(meta, "ge", None)) is not None:
+            constraints["min_value"] = _tighter_bound(constraints["min_value"], value, max)
+        if (value := getattr(meta, "gt", None)) is not None:
+            constraints["validation_rules"].append(
+                ValidationRule(
+                    lambda x, bound=value: x > bound, f"Value must be greater than {value}"
+                )
+            )
+        if (value := getattr(meta, "le", None)) is not None:
+            constraints["max_value"] = _tighter_bound(constraints["max_value"], value, min)
+        if (value := getattr(meta, "lt", None)) is not None:
+            constraints["validation_rules"].append(
+                ValidationRule(lambda x, bound=value: x < bound, f"Value must be less than {value}")
+            )
+    return constraints
+
+
+def _pydantic_field(
+    field_name: str,
+    info: Any,
+    owner: str,
+    primary_key: str | None,
+    unique_names: set[str],
+    encrypted_names: set[str],
+) -> Field:
+    base, optional = _model_field_base(
+        field_name,
+        getattr(info, "annotation", Any),
+        owner,
+        primary_key,
+        unique_names,
+        encrypted_names,
+    )
+    required_by_model = _pydantic_required(info)
+    default, default_factory = _pydantic_defaults(info, required_by_model)
+    return Field(
+        field_name,
+        required=not optional and required_by_model,
+        default=default,
+        default_factory=default_factory,
+        **base,
+        **_pydantic_constraints(info),
+    )
+
+
+def _convert_integer(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("booleans are not integers")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        raise ValueError("floats are not integers")
+    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+        return int(value.strip())
+    raise ValueError("invalid integer")
+
+
+def _convert_float(value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError("booleans are not floats")
+    return float(value)
+
+
+def _convert_boolean(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes"}:
+            return True
+        if normalized in {"false", "0", "no"}:
+            return False
+    raise ValidationError(f"Invalid value for type {FieldType.BOOLEAN}: {value}")
+
+
+def _convert_date(value: Any) -> date:
+    if isinstance(value, datetime):
+        raise ValueError("datetime is not a date")
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        gviz_value = _parse_gviz_date(value)
+        if gviz_value is not None:
+            return gviz_value.date() if isinstance(gviz_value, datetime) else gviz_value
+        return date.fromisoformat(value)
+    raise ValueError("Invalid date format")
+
+
+def _convert_datetime(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        gviz_value = _parse_gviz_date(value)
+        if gviz_value is not None:
+            if isinstance(gviz_value, datetime):
+                return gviz_value
+            return datetime.combine(gviz_value, datetime.min.time())
+        text = value[:-1] + "+00:00" if value.endswith("Z") else value
+        return datetime.fromisoformat(text)
+    raise ValueError("Invalid datetime format")
+
+
+def _convert_json(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+_CONVERTERS = {
+    FieldType.INTEGER: _convert_integer,
+    FieldType.FLOAT: _convert_float,
+    FieldType.BOOLEAN: _convert_boolean,
+    FieldType.DATE: _convert_date,
+    FieldType.DATETIME: _convert_datetime,
+    FieldType.JSON: _convert_json,
+}
+
+
+_PRIMITIVE_CHECKS = {
+    FieldType.INTEGER: lambda value: not isinstance(value, bool) and isinstance(value, int),
+    FieldType.FLOAT: lambda value: not isinstance(value, bool) and isinstance(value, (int, float)),
+    FieldType.BOOLEAN: lambda value: isinstance(value, bool),
+    FieldType.STRING: lambda value: isinstance(value, str),
+}
+
+
+def _rule_errors(field: Field, value: Any) -> list[str]:
+    errors = []
+    for rule in field.validation_rules:
+        try:
+            if not rule.condition(value):
+                errors.append(rule.error_message)
+        except Exception as e:
+            errors.append(f"Validation error: {str(e)}")
+    return errors
+
+
 class Schema:
     """Defines the structure of a sheet."""
 
-    def __init__(self, name: str, fields: List[Field]):
+    def __init__(self, name: str, fields: list[Field]):
         self.name = name
         self.fields = fields
         self._validate_schema()
         self._field_map = {field.name: field for field in fields}
-        # The primary-key field name (or None), and every uniqueness-enforced field.
         pks = [field.name for field in fields if field.primary_key]
-        self.primary_key: Optional[str] = pks[0] if pks else None
-        self.unique_fields: List[Field] = [field for field in fields if field.unique]
+        self.primary_key: str | None = pks[0] if pks else None
+        self.unique_fields: list[Field] = [field for field in fields if field.unique]
 
     @classmethod
     def from_dataclass(
-        schema_cls: Type["Schema"],
+        schema_cls: type["Schema"],
         cls: type,
-        name: Optional[str] = None,
+        name: str | None = None,
         *,
-        primary_key: Optional[str] = None,
-        unique: Union[str, Iterable[str]] = (),
-        encrypted: Union[str, Iterable[str]] = (),
+        primary_key: str | None = None,
+        unique: str | Iterable[str] = (),
+        encrypted: str | Iterable[str] = (),
     ) -> "Schema":
         """Build a schema from a standard-library dataclass class."""
         if not isinstance(cls, type) or not is_dataclass(cls):
@@ -270,45 +497,23 @@ class Schema:
             hints = get_type_hints(cls)
         except Exception:
             hints = {}
-
-        built = []
-        for dc_field in dataclass_fields(cls):
-            annotation = hints.get(dc_field.name, dc_field.type)
-            annotation, optional = _strip_optional(annotation)
-            field_type = _field_type_for_annotation(annotation, owner, dc_field.name)
-
-            has_default = dc_field.default is not MISSING
-            default = dc_field.default if has_default else None
-            factory = getattr(dc_field, "default_factory", MISSING)
-            default_factory = None
-            if factory is not MISSING:
-                has_default = True
-                default_factory = factory
-            built.append(
-                Field(
-                    dc_field.name,
-                    field_type,
-                    required=not optional and not has_default,
-                    primary_key=dc_field.name == primary_key,
-                    unique=dc_field.name in unique_names,
-                    default=default,
-                    default_factory=default_factory,
-                    encrypted=dc_field.name in encrypted_names,
-                )
-            )
-        names = [field.name for field in built]
-        _check_builder_names(names, primary_key, unique_names, encrypted_names, owner)
-        return schema_cls(name or owner, built)
+        built = [
+            _dataclass_field(dc_field, hints, owner, primary_key, unique_names, encrypted_names)
+            for dc_field in dataclass_fields(cls)
+        ]
+        return _finish_model_schema(
+            schema_cls, owner, name, primary_key, unique_names, encrypted_names, built
+        )
 
     @classmethod
     def from_pydantic(
-        cls: Type["Schema"],
+        cls: type["Schema"],
         model_cls: type,
-        name: Optional[str] = None,
+        name: str | None = None,
         *,
-        primary_key: Optional[str] = None,
-        unique: Union[str, Iterable[str]] = (),
-        encrypted: Union[str, Iterable[str]] = (),
+        primary_key: str | None = None,
+        unique: str | Iterable[str] = (),
+        encrypted: str | Iterable[str] = (),
     ) -> "Schema":
         """Build a schema from a Pydantic v2 model class, without importing pydantic."""
         model_fields = getattr(model_cls, "model_fields", None)
@@ -319,89 +524,15 @@ class Schema:
         owner = model_cls.__name__
         unique_names = _name_set(unique, "unique")
         encrypted_names = _name_set(encrypted, "encrypted")
-
-        built = []
-        for field_name, info in model_fields.items():
-            annotation = getattr(info, "annotation", Any)
-            annotation, optional = _strip_optional(annotation)
-            field_type = _field_type_for_annotation(annotation, owner, field_name)
-
-            is_required = getattr(info, "is_required", None)
-            if callable(is_required):
-                required_by_model = bool(is_required())
-            else:
-                required_by_model = bool(is_required) if is_required is not None else False
-            default = None
-            default_factory = None
-            has_default = not required_by_model
-            if has_default:
-                factory = getattr(info, "default_factory", None)
-                if factory is not None:
-                    default_factory = factory
-                else:
-                    default = getattr(info, "default", None)
-
-            min_length = max_length = None
-            pattern = None
-            min_value = max_value = None
-            extra_rules: List[ValidationRule] = []
-            for meta in getattr(info, "metadata", []) or []:
-                value = getattr(meta, "min_length", None)
-                if value is not None:
-                    min_length = value if min_length is None else max(min_length, value)
-                value = getattr(meta, "max_length", None)
-                if value is not None:
-                    max_length = value if max_length is None else min(max_length, value)
-                value = getattr(meta, "pattern", None)
-                if value is not None:
-                    pattern = value
-                ge_value = getattr(meta, "ge", None)
-                if ge_value is not None:
-                    min_value = ge_value if min_value is None else max(min_value, ge_value)
-                gt_value = getattr(meta, "gt", None)
-                if gt_value is not None:
-                    extra_rules.append(
-                        ValidationRule(
-                            lambda x, bound=gt_value: x > bound,
-                            f"Value must be greater than {gt_value}",
-                        )
-                    )
-                le_value = getattr(meta, "le", None)
-                if le_value is not None:
-                    max_value = le_value if max_value is None else min(max_value, le_value)
-                lt_value = getattr(meta, "lt", None)
-                if lt_value is not None:
-                    extra_rules.append(
-                        ValidationRule(
-                            lambda x, bound=lt_value: x < bound,
-                            f"Value must be less than {lt_value}",
-                        )
-                    )
-
-            built.append(
-                Field(
-                    field_name,
-                    field_type,
-                    required=not optional and required_by_model,
-                    primary_key=field_name == primary_key,
-                    unique=field_name in unique_names,
-                    default=default,
-                    default_factory=default_factory,
-                    min_length=min_length,
-                    max_length=max_length,
-                    pattern=pattern,
-                    min_value=min_value,
-                    max_value=max_value,
-                    validation_rules=extra_rules,
-                    encrypted=field_name in encrypted_names,
-                )
-            )
-        names = [field.name for field in built]
-        _check_builder_names(names, primary_key, unique_names, encrypted_names, owner)
-        return cls(name or owner, built)
+        built = [
+            _pydantic_field(field_name, info, owner, primary_key, unique_names, encrypted_names)
+            for field_name, info in model_fields.items()
+        ]
+        return _finish_model_schema(
+            cls, owner, name, primary_key, unique_names, encrypted_names, built
+        )
 
     def _validate_schema(self) -> None:
-        """Validate schema definition."""
         field_names = set()
         pks = []
         for field in self.fields:
@@ -416,110 +547,38 @@ class Schema:
                 "Composite keys aren't supported — use a single key column."
             )
 
-    def validate_value(self, field_name: str, value: Any) -> List[str]:
+    def validate_value(self, field_name: str, value: Any) -> list[str]:
         """Validate one value against its field's type and constraints."""
         field = self._field_map.get(field_name)
         if not field:
             raise ValueError(f"Unknown field: {field_name}")
-
-        # Missing / explicit None — required unless a default fills it on write.
         if value is None:
             if field.required and not field.has_default:
                 return [f"Field {field_name} is required"]
             return []
 
         ft = field.field_type
-        # Type checks: a bool is not a number, a number is not a bool, etc.
-        if ft == FieldType.INTEGER:
-            if isinstance(value, bool) or not isinstance(value, int):
-                return [f"Invalid value for type {ft}: {value}"]
-        elif ft == FieldType.FLOAT:
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return [f"Invalid value for type {ft}: {value}"]
-        elif ft == FieldType.BOOLEAN:
-            if not isinstance(value, bool):
-                return [f"Invalid value for type {ft}: {value}"]
-        elif ft == FieldType.STRING:
-            if not isinstance(value, str):
+        primitive_check = _PRIMITIVE_CHECKS.get(ft)
+        if primitive_check is not None:
+            if not primitive_check(value):
                 return [f"Invalid value for type {ft}: {value}"]
         else:
-            # DATE / DATETIME / JSON / ENCRYPTED — validate by coercion.
             try:
                 self._convert_value(value, ft)
             except ValueError as e:
                 return [str(e)]
-
-        # Constraint + custom rules (min/max, lengths, pattern, validation_rules).
-        errors = []
-        for rule in field.validation_rules:
-            try:
-                if not rule.condition(value):
-                    errors.append(rule.error_message)
-            except Exception as e:
-                errors.append(f"Validation error: {str(e)}")
-        return errors
+        return _rule_errors(field, value)
 
     def _convert_value(self, value: Any, field_type: FieldType) -> Any:
-        """Convert and validate value type."""
         try:
-            if field_type == FieldType.INTEGER:
-                if isinstance(value, bool):
-                    raise ValueError("booleans are not integers")
-                if isinstance(value, int):
-                    return value
-                if isinstance(value, float):
-                    raise ValueError("floats are not integers")
-                if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
-                    return int(value.strip())
-                raise ValueError("invalid integer")
-            elif field_type == FieldType.FLOAT:
-                if isinstance(value, bool):
-                    raise ValueError("booleans are not floats")
-                return float(value)
-            elif field_type == FieldType.BOOLEAN:
-                if isinstance(value, bool):
-                    return value
-                if isinstance(value, str):
-                    normalized = value.strip().lower()
-                    if normalized in {"true", "1", "yes"}:
-                        return True
-                    if normalized in {"false", "0", "no"}:
-                        return False
-                raise ValidationError(f"Invalid value for type {field_type}: {value}")
-            elif field_type == FieldType.DATE:
-                if isinstance(value, datetime):
-                    raise ValueError("datetime is not a date")
-                if isinstance(value, date):
-                    return value
-                if isinstance(value, str):
-                    gviz_value = _parse_gviz_date(value)
-                    if gviz_value is not None:
-                        return gviz_value.date() if isinstance(gviz_value, datetime) else gviz_value
-                    return date.fromisoformat(value)
-                raise ValueError("Invalid date format")
-            elif field_type == FieldType.DATETIME:
-                if isinstance(value, datetime):
-                    return value
-                if isinstance(value, str):
-                    gviz_value = _parse_gviz_date(value)
-                    if gviz_value is not None:
-                        if isinstance(gviz_value, datetime):
-                            return gviz_value
-                        return datetime.combine(gviz_value, datetime.min.time())
-                    text = value[:-1] + "+00:00" if value.endswith("Z") else value
-                    return datetime.fromisoformat(text)
-                raise ValueError("Invalid datetime format")
-            elif field_type == FieldType.JSON:
-                # Decode a stored JSON string back to an object; pass objects through.
-                return json.loads(value) if isinstance(value, str) else value
-            else:
-                return str(value)
+            converter = _CONVERTERS.get(field_type)
+            return converter(value) if converter else str(value)
         except ValidationError:
             raise
         except Exception as e:
             raise ValidationError(f"Invalid value for type {field_type}: {value}") from e
 
-    def apply_defaults(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def apply_defaults(self, data: dict[str, Any]) -> dict[str, Any]:
         """Return a copy of ``data`` with missing/None fields materialized from defaults."""
         out = dict(data)
         for field in self.fields:
@@ -527,13 +586,13 @@ class Schema:
                 out[field.name] = field.resolve_default()
         return out
 
-    def validate(self, data: Dict[str, Any]) -> List[str]:
+    def validate(self, data: dict[str, Any]) -> list[str]:
         """Validate a record against the schema (types + every field constraint)."""
         errors = []
         for field in self.fields:
             errors.extend(self.validate_value(field.name, data.get(field.name)))
         return errors
 
-    def get_field(self, field_name: str) -> Optional[Field]:
-        """Get field by name."""
+    def get_field(self, field_name: str) -> Field | None:
+        """Return the named field, or None when absent."""
         return self._field_map.get(field_name)

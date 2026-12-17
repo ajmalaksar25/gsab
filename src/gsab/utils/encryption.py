@@ -10,19 +10,17 @@ class Encryptor:
     """Handles encryption and decryption of data."""
 
     def __init__(self, key: str):
-        """Initialize encryptor with key."""
         try:
             self.fernet = Fernet(key.encode() if isinstance(key, str) else key)
         except Exception as e:
             raise EncryptionError(f"Failed to initialize encryptor: {str(e)}") from e
 
     def encrypt(self, data: Any) -> str:
-        """Encrypt data."""
+        """Serialize and encrypt one JSON-compatible value."""
         try:
             if data is None:
                 raise ValueError("Cannot encrypt None value")
 
-            # Convert data to JSON string
             json_data = json.dumps(data)
             encrypted_data = self.fernet.encrypt(json_data.encode())
             return encrypted_data.decode()
@@ -30,7 +28,7 @@ class Encryptor:
             raise EncryptionError(f"Encryption failed: {str(e)}") from e
 
     def decrypt(self, encrypted_data: str) -> Any:
-        """Decrypt data."""
+        """Decrypt and deserialize one encrypted value."""
         try:
             if not encrypted_data:
                 return ""

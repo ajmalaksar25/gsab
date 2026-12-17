@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from ..exceptions.custom_exceptions import PolicyError, ValidationError
 
@@ -37,12 +38,12 @@ class AccessPolicy:
     """Guardrails for a ``SheetManager`` (and the MCP / TUI surfaces over it)."""
 
     read_only: bool = False
-    allowed_sheets: Optional[List[str]] = None
+    allowed_sheets: list[str] | None = None
     allow_share: bool = True
     default_share_role: str = "reader"
     max_share_role: str = "writer"
     confirm_destructive: bool = False
-    on_activity: Optional[Callable[[Dict[str, Any]], None]] = None
+    on_activity: Callable[[dict[str, Any]], None] | None = None
 
     def __post_init__(self) -> None:
         # Normalize + validate the role fields up front (aliases like 'editor' -> 'writer'),
@@ -87,7 +88,7 @@ class AccessPolicy:
                 "pass confirm=True (or confirm in the TUI / MCP) to proceed."
             )
 
-    def resolve_share_role(self, role: Optional[str]) -> str:
+    def resolve_share_role(self, role: str | None) -> str:
         """Apply the default, normalize aliases, and cap at ``max_share_role``."""
         if not self.allow_share:
             raise PolicyError("Sharing is disabled by this AccessPolicy (allow_share=False).")
@@ -99,7 +100,7 @@ class AccessPolicy:
             )
         return chosen
 
-    def emit(self, event: Dict[str, Any]) -> None:
+    def emit(self, event: dict[str, Any]) -> None:
         """Fire the ``on_activity`` hook for visibility; swallow any error it raises."""
         if self.on_activity:
             with contextlib.suppress(Exception):
@@ -116,7 +117,7 @@ class AccessPolicy:
         Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     @classmethod
-    def load(cls, path: str) -> "AccessPolicy":
+    def load(cls, path: str) -> AccessPolicy:
         """Read a policy from a JSON profile, ignoring unknown / non-serializable keys."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         known = {f.name for f in fields(cls)} - {"on_activity"}

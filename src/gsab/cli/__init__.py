@@ -7,7 +7,6 @@ import re
 import shutil
 from importlib.resources import files
 from pathlib import Path
-from typing import Optional
 
 import typer
 
@@ -54,7 +53,7 @@ def mcp_cmd(
         "--read-only",
         help="Expose only the read/query tools — no writes, deletes or sharing.",
     ),
-    policy: Optional[str] = typer.Option(
+    policy: str | None = typer.Option(
         None,
         "--policy",
         help="Path to an AccessPolicy JSON profile (allowed sheets, share-role cap, etc.).",
@@ -75,7 +74,7 @@ def mcp_cmd(
 
 @app.command("tui")
 def tui_cmd(
-    policy: Optional[str] = typer.Option(
+    policy: str | None = typer.Option(
         None,
         "--policy",
         help="Path to an AccessPolicy JSON profile to open (and save back to).",
@@ -97,7 +96,7 @@ def tui_cmd(
 @app.command("help")
 def help_cmd(
     ctx: typer.Context,
-    command: Optional[str] = typer.Argument(None, help="Show help for this command."),
+    command: str | None = typer.Argument(None, help="Show help for this command."),
 ) -> None:
     """Show help for gsab, or a specific command (same as --help)."""
     group = ctx.parent.command
@@ -122,7 +121,7 @@ def auth_login(
         help="DIY: request access to ALL your existing sheets (broader, sensitive scope). "
         "Default: only the sheets GSAB creates.",
     ),
-    client_secrets: Optional[str] = typer.Option(
+    client_secrets: str | None = typer.Option(
         None, "--client-secrets", "-c", help="DIY: path to your own OAuth client-secrets JSON."
     ),
     no_browser: bool = typer.Option(
@@ -238,9 +237,7 @@ def skill_install(
         "--portable",
         help="Also write GSAB_LLMS.md — one file to paste into ChatGPT/Codex/Cursor/any LLM.",
     ),
-    path: Optional[str] = typer.Option(
-        None, "--path", help="Install into a custom skills directory."
-    ),
+    path: str | None = typer.Option(None, "--path", help="Install into a custom skills directory."),
 ) -> None:
     """Install the GSAB skills so your coding agent knows how to use GSAB."""
     if path:
@@ -278,43 +275,37 @@ def _check(label: str, good: bool, detail: str = "") -> None:
     typer.echo(f"  [{mark}] {label}" + (f" — {detail}" if detail else ""))
 
 
-@app.command()
-def doctor(
-    live: bool = typer.Option(
-        False, "--live", help="Also do a real create/write/read/delete round-trip."
-    ),
-    as_json: bool = typer.Option(False, "--json", help="Output raw JSON for jq/scripting."),
-) -> None:
-    """Check your GSAB setup — and with --live, prove it end to end."""
+def _credential_source(info: dict) -> str:
+    if info["logged_in"] and info["valid"]:
+        return "oauth"
+    if info.get("service_account"):
+        return "service account"
+    if info.get("adc_available"):
+        return "gcloud ADC"
+    return ""
+
+
+def _pandas_check() -> tuple[bool, str]:
+    try:
+        import pandas  # noqa: F401
+    except ImportError:
+        return False, 'optional: pip install "gsab[pandas]"'
+    return True, ""
+
+
+def _doctor_report() -> dict:
     import sys
 
-    python_version = sys.version.split()[0]
     info = _status()
-    oauth_ok = bool(info["logged_in"] and info["valid"])
-    if oauth_ok:
-        credential_source = "oauth"
-    elif info.get("service_account"):
-        credential_source = "service account"
-    elif info.get("adc_available"):
-        credential_source = "gcloud ADC"
-    else:
-        credential_source = ""
+    credential_source = _credential_source(info)
     authed = bool(credential_source)
     auth_detail = (
         credential_source if authed else "run `gsab auth login` (or configure ADC/service account)"
     )
-    try:
-        import pandas  # noqa: F401
-
-        pandas_available = True
-        pandas_detail = ""
-    except ImportError:
-        pandas_available = False
-        pandas_detail = 'optional: pip install "gsab[pandas]"'
-
-    report = {
+    pandas_available, pandas_detail = _pandas_check()
+    return {
         "version": __version__,
-        "python": python_version,
+        "python": sys.version.split()[0],
         "authenticated": authed,
         "credential_source": credential_source or None,
         "checks": {
@@ -328,82 +319,103 @@ def doctor(
         "live": None,
     }
 
-    if not as_json:
-        typer.echo(f"gsab {__version__}  ·  Python {python_version}")
-        _check("authenticated", authed, auth_detail)
-        _check("OAuth client available", bool(info["client_secrets"]))
-        _check("pandas extra", pandas_available, pandas_detail)
 
-    if not live:
-        if as_json:
-            typer.echo(json.dumps(report, indent=2))
-        else:
-            typer.echo("\nRun `gsab doctor --live` for a real read/write round-trip.")
-        return
-    if not authed:
-        message = (
-            "Cannot run --live: no Google credentials found. Run `gsab auth login`, "
-            "configure gcloud ADC, or set GSAB_SERVICE_ACCOUNT."
-        )
-        if as_json:
-            report["live"] = {"ok": False, "error": message}
-            typer.echo(json.dumps(report, indent=2))
-        else:
-            typer.secho(message, fg=typer.colors.RED, err=True)
-        raise typer.Exit(1)
+def _print_doctor_checks(report: dict) -> None:
+    typer.echo(f"gsab {report['version']}  ·  Python {report['python']}")
+    checks = report["checks"]
+    _check("authenticated", checks["authenticated"]["ok"], checks["authenticated"]["detail"])
+    _check("OAuth client available", checks["oauth_client_available"]["ok"])
+    _check("pandas extra", checks["pandas_extra"]["ok"], checks["pandas_extra"]["detail"])
 
-    import asyncio
 
+async def _doctor_roundtrip() -> list:
     from ..core.connection import SheetConnection
     from ..core.schema import Field, FieldType, Schema
     from ..core.sheet_manager import SheetManager
 
-    async def roundtrip() -> list:
-        schema = Schema(
-            "gsab_doctor",
-            [Field("id", FieldType.INTEGER, required=True), Field("note", FieldType.STRING)],
-        )
-        db = SheetManager(SheetConnection(), schema)
-        steps = []
-        try:
-            sid = await db.create_sheet("gsab doctor (safe to delete)")
-            steps.append(("create sheet", True, sid))
-            await db.insert({"id": 1, "note": "hello"})
-            steps.append(("write", True, ""))
-            steps.append(("read", len(await db.read({"id": 1})) == 1, ""))
-            steps.append(
-                ("server-side query", len(await db.query("SELECT A WHERE A = 1")) == 1, "")
-            )
-        finally:
-            if db.sheet_id:
-                await db.delete_sheet()
-                steps.append(("cleanup", True, ""))
-        return steps
-
-    if not as_json:
-        typer.echo("\nLive round-trip:")
+    schema = Schema(
+        "gsab_doctor",
+        [Field("id", FieldType.INTEGER, required=True), Field("note", FieldType.STRING)],
+    )
+    db = SheetManager(SheetConnection(), schema)
+    steps = []
     try:
-        steps = asyncio.run(roundtrip())
-    except GSABError as e:
-        if as_json:
-            report["live"] = {"ok": False, "error": str(e)}
-            typer.echo(json.dumps(report, indent=2))
-        else:
-            typer.secho(f"Live check failed: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(1) from None
+        sid = await db.create_sheet("gsab doctor (safe to delete)")
+        steps.append(("create sheet", True, sid))
+        await db.insert({"id": 1, "note": "hello"})
+        steps.append(("write", True, ""))
+        steps.append(("read", len(await db.read({"id": 1})) == 1, ""))
+        steps.append(("server-side query", len(await db.query("SELECT A WHERE A = 1")) == 1, ""))
+    finally:
+        if db.sheet_id:
+            await db.delete_sheet()
+            steps.append(("cleanup", True, ""))
+    return steps
 
-    report["live"] = {
+
+def _fail_live(report: dict, message: str, as_json: bool) -> None:
+    if as_json:
+        report["live"] = {"ok": False, "error": message}
+        typer.echo(json.dumps(report, indent=2))
+    else:
+        typer.secho(message, fg=typer.colors.RED, err=True)
+    raise typer.Exit(1)
+
+
+def _live_report(steps: list) -> dict:
+    return {
         "ok": all(good for _, good, _ in steps),
         "steps": [
             {"name": label, "ok": bool(good), "detail": detail} for label, good, detail in steps
         ],
     }
+
+
+def _run_live_doctor(report: dict, as_json: bool) -> None:
+    if not report["authenticated"]:
+        _fail_live(
+            report,
+            "Cannot run --live: no Google credentials found. Run `gsab auth login`, "
+            "configure gcloud ADC, or set GSAB_SERVICE_ACCOUNT.",
+            as_json,
+        )
+
+    import asyncio
+
+    if not as_json:
+        typer.echo("\nLive round-trip:")
+    try:
+        steps = asyncio.run(_doctor_roundtrip())
+    except GSABError as e:
+        _fail_live(report, f"Live check failed: {e}", as_json)
+
+    report["live"] = _live_report(steps)
     if as_json:
         typer.echo(json.dumps(report, indent=2))
         return
     for label, good, detail in steps:
         _check(label, good, detail)
     typer.secho("\nAll good — GSAB can read and write your Google Sheets.", fg=typer.colors.GREEN)
+
+
+@app.command()
+def doctor(
+    live: bool = typer.Option(
+        False, "--live", help="Also do a real create/write/read/delete round-trip."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Output raw JSON for jq/scripting."),
+) -> None:
+    """Check your GSAB setup — and with --live, prove it end to end."""
+    report = _doctor_report()
+    if not as_json:
+        _print_doctor_checks(report)
+    if not live:
+        if as_json:
+            typer.echo(json.dumps(report, indent=2))
+        else:
+            typer.echo("\nRun `gsab doctor --live` for a real read/write round-trip.")
+        return
+    _run_live_doctor(report, as_json)
 
 
 @app.command()
@@ -447,7 +459,7 @@ def init(
 @app.command("import")
 def import_csv(
     csv: str = typer.Argument(..., help="Path to the CSV file."),
-    title: Optional[str] = typer.Option(
+    title: str | None = typer.Option(
         None, "--title", help="Spreadsheet title (default: the CSV name)."
     ),
 ) -> None:
@@ -522,7 +534,7 @@ def cookbook_list() -> None:
 @cookbook_app.command("show")
 def cookbook_show(
     name: str = typer.Argument(..., help="Recipe name (see `gsab cookbook list`)."),
-    out: Optional[str] = typer.Option(
+    out: str | None = typer.Option(
         None, "--out", "-o", help="Write the recipe to a file instead of printing."
     ),
 ) -> None:

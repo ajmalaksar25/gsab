@@ -6,8 +6,8 @@ import contextlib
 import json
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Optional, Sequence
 
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
@@ -35,11 +35,11 @@ CONFIG_DIR = Path(user_config_dir("gsab"))
 TOKEN_PATH = CONFIG_DIR / "token.json"
 
 
-def _scopes(scopes: Optional[Sequence[str]]) -> list:
+def _scopes(scopes: Sequence[str] | None) -> list:
     return list(scopes) if scopes else list(DEFAULT_SCOPES)
 
 
-def _service_account_file(explicit: Optional[str] = None) -> Optional[str]:
+def _service_account_file(explicit: str | None = None) -> str | None:
     if explicit:
         if not Path(explicit).exists():
             raise AuthError(
@@ -51,7 +51,7 @@ def _service_account_file(explicit: Optional[str] = None) -> Optional[str]:
     return path if path and Path(path).exists() else None
 
 
-def _bundled_client_secret() -> Optional[str]:
+def _bundled_client_secret() -> str | None:
     """Path to the GSAB-shipped OAuth client, if this build includes one (easy mode)."""
     try:
         from importlib.resources import files
@@ -62,7 +62,7 @@ def _bundled_client_secret() -> Optional[str]:
         return None
 
 
-def _client_secrets(explicit: Optional[str] = None) -> Optional[str]:
+def _client_secrets(explicit: str | None = None) -> str | None:
     for cand in (explicit, os.getenv(ENV_CLIENT_SECRETS), str(CONFIG_DIR / "client_secret.json")):
         if cand and Path(cand).exists():
             return cand
@@ -120,7 +120,7 @@ def _save(creds: Credentials) -> None:
         raise
 
 
-def _read_token() -> Optional[str]:
+def _read_token() -> str | None:
     """Return the stored token JSON (keychain first, then file), or None."""
     kr = _keyring()
     if kr:
@@ -147,7 +147,7 @@ def _scope_covers(granted: str, required: str) -> bool:
     )
 
 
-def _validate_cached_scopes(creds: Credentials, scopes: Optional[Sequence[str]]) -> None:
+def _validate_cached_scopes(creds: Credentials, scopes: Sequence[str] | None) -> None:
     """Ensure a cached token really covers the scopes the caller is asking for."""
     granted_value = getattr(creds, "scopes", None) or []
     granted = set(granted_value.split()) if isinstance(granted_value, str) else set(granted_value)
@@ -165,7 +165,7 @@ def _validate_cached_scopes(creds: Credentials, scopes: Optional[Sequence[str]])
         )
 
 
-def _load_cached(scopes: Optional[Sequence[str]]) -> Optional[Credentials]:
+def _load_cached(scopes: Sequence[str] | None) -> Credentials | None:
     data = _read_token()
     if not data:
         return None
@@ -206,7 +206,7 @@ def _load_cached(scopes: Optional[Sequence[str]]) -> Optional[Credentials]:
     return creds if creds and creds.valid else None
 
 
-def _try_adc(scopes: Optional[Sequence[str]]) -> Optional[Credentials]:
+def _try_adc(scopes: Sequence[str] | None) -> Credentials | None:
     try:
         import google.auth
 
@@ -217,9 +217,9 @@ def _try_adc(scopes: Optional[Sequence[str]]) -> Optional[Credentials]:
 
 
 def resolve_credentials(
-    scopes: Optional[Sequence[str]] = None,
+    scopes: Sequence[str] | None = None,
     *,
-    service_account_file: Optional[str] = None,
+    service_account_file: str | None = None,
     interactive: bool = False,
 ) -> Credentials:
     """Resolve Google credentials from the best available source."""
@@ -259,9 +259,9 @@ def _load_client_config(path: str) -> dict:
 
 
 def login(
-    scopes: Optional[Sequence[str]] = None,
+    scopes: Sequence[str] | None = None,
     *,
-    client_secrets: Optional[str] = None,
+    client_secrets: str | None = None,
     no_browser: bool = False,
 ) -> Credentials:
     """Run the interactive browser sign-in and cache the token for reuse."""
@@ -284,7 +284,7 @@ def login(
     return creds
 
 
-def status(scopes: Optional[Sequence[str]] = None) -> dict:
+def status(scopes: Sequence[str] | None = None) -> dict:
     """Report available credential sources (no network calls beyond ADC lookup)."""
     token = _read_token()
     info = {

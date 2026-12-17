@@ -22,12 +22,11 @@ class GoogleAuthenticator:
         self.creds = None
 
     def authenticate(self):
-        """Authenticate using service account credentials."""
+        """Load service-account credentials, refreshing them when needed."""
         try:
             self.creds = service_account.Credentials.from_service_account_file(
                 self.credentials_path, scopes=self.SCOPES
             )
-            # Ensure the credentials are valid
             if not self.creds.valid:
                 request = Request()
                 self.creds.refresh(request)

@@ -1,21 +1,17 @@
 import asyncio
 import contextlib
 import inspect
-import json
 import logging
 import os
-import re
 import threading
-from datetime import date, datetime
-from functools import cmp_to_key
+from collections.abc import Sequence
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any
 
 from googleapiclient.discovery import build
 
 from ..exceptions.custom_exceptions import (
     APIError,
-    DuplicateKeyError,
     EncryptionError,
     NotFoundError,
     QuotaExceededError,
@@ -24,6 +20,29 @@ from ..exceptions.custom_exceptions import (
 from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
 from ..utils.encryption import Encryptor
 from ..utils.errors import execute
+from ._charts import _BASIC_CHARTS as _BASIC_CHARTS
+from ._charts import _CHART_TYPES as _CHART_TYPES
+from ._charts import add_chart_request, chart_spec, validate_chart_args
+from ._rows import _OPERATORS as _OPERATORS
+from ._rows import (
+    PlannedWrite,
+    _col_letter,
+    _quote_tab,
+    decode_cell,
+    decode_grid_records,
+    encode_cell,
+    infer_header_names,
+    matches_filters,
+    materialize_unique_defaults,
+    normalize_projection,
+    normalize_sort_keys,
+    select_tab_properties,
+    sort_records,
+    update_field_cells,
+    validate_count,
+    validate_final_uniqueness,
+)
+from ._rows import _match_op as _match_op
 from .connection import SheetConnection
 from .policy import AccessPolicy
 from .schema import Field, FieldType, Schema
@@ -33,74 +52,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_OPERATORS = (
-    "$eq",
-    "$ne",
-    "$gt",
-    "$gte",
-    "$lt",
-    "$lte",
-    "$in",
-    "$nin",
-    "$contains",
-    "$regex",
-)
-
-# Google chart types: `basicChart` covers most; PIE uses its own spec.
-_BASIC_CHARTS = frozenset({"COLUMN", "BAR", "LINE", "AREA", "SCATTER", "COMBO", "STEPPED_AREA"})
-_CHART_TYPES = _BASIC_CHARTS | {"PIE"}
-
-
-def _col_letter(idx: int) -> str:
-    """Return the A1 column letters for a 0-based column index (0 -> A, 26 -> AA)."""
-    if idx < 0:
-        raise ValidationError(f"Column index must be non-negative, got {idx}.")
-    letters = ""
-    while True:
-        idx, rem = divmod(idx, 26)
-        letters = chr(ord("A") + rem) + letters
-        if idx == 0:
-            return letters
-        idx -= 1
-
-
-def _quote_tab(tab: str) -> str:
-    """Quote a tab name for A1 notation, escaping embedded single quotes."""
-    return "'" + tab.replace("'", "''") + "'"
-
-
-def _match_op(actual: Any, op: str, target: Any) -> bool:
-    """Evaluate a single filter operator against a record value."""
-    try:
-        if op == "$eq":
-            return actual == target
-        if op == "$ne":
-            return actual != target
-        if op == "$gt":
-            return actual is not None and actual > target
-        if op == "$gte":
-            return actual is not None and actual >= target
-        if op == "$lt":
-            return actual is not None and actual < target
-        if op == "$lte":
-            return actual is not None and actual <= target
-        if op == "$in":
-            return actual in target
-        if op == "$nin":
-            return actual not in target
-        if op == "$contains":
-            return actual is not None and target is not None and str(target) in str(actual)
-        if op == "$regex":
-            if actual is None:
-                return False
-            try:
-                return re.search(target, str(actual)) is not None
-            except re.error as e:
-                raise ValidationError(f"Invalid $regex pattern {target!r}: {e}") from e
-    except TypeError:
-        return False
-    raise ValidationError(f"Unknown filter operator: {op}. Use one of: {', '.join(_OPERATORS)}.")
-
 
 class SheetManager:
     """Async CRUD over one Google Sheet tab, driven by a `Schema`."""
@@ -109,16 +60,15 @@ class SheetManager:
         self,
         connection: SheetConnection,
         schema: Schema,
-        encryption_key: Optional[str] = None,
+        encryption_key: str | None = None,
         *,
-        policy: Optional[AccessPolicy] = None,
-        sheet_id: Optional[str] = None,
+        policy: AccessPolicy | None = None,
+        sheet_id: str | None = None,
     ):
-        """Initialize sheet manager."""
         self.connection = connection
         self.schema = schema
         self._sheet_id = None
-        self._tab_id_cache: Dict[Tuple[str, str], int] = {}
+        self._tab_id_cache: dict[tuple[str, str], int] = {}
         self._drive_service = None
         self._drive_lock = threading.Lock()
         self.policy = policy or AccessPolicy()
@@ -126,7 +76,6 @@ class SheetManager:
         self._field_map = {field.name: field for field in self.schema.fields}
         self.sheet_id = sheet_id
 
-        # Initialize encryptor only if we have encrypted fields
         has_encrypted_fields = any(field.encrypted for field in self.schema.fields)
         if has_encrypted_fields:
             key = encryption_key or os.environ.get("ENCRYPTION_KEY")
@@ -140,12 +89,12 @@ class SheetManager:
             self.encryptor = None
 
     @property
-    def sheet_id(self) -> Optional[str]:
+    def sheet_id(self) -> str | None:
         """The bound spreadsheet id."""
         return self._sheet_id
 
     @sheet_id.setter
-    def sheet_id(self, value: Optional[str]) -> None:
+    def sheet_id(self, value: str | None) -> None:
         # Tab numeric ids are only valid for a particular spreadsheet. Changing the
         # binding must never reuse metadata fetched for the previous spreadsheet.
         if value != self._sheet_id:
@@ -209,9 +158,9 @@ class SheetManager:
 
     async def __aexit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        traceback: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
     ) -> bool:
         """Close connection resources owned by the manager; never deletes sheet data."""
         closer = getattr(self.connection, "aclose", None)
@@ -332,9 +281,9 @@ class SheetManager:
         connection: SheetConnection,
         sheet_id: str,
         *,
-        tab: Optional[Union[str, int]] = None,
-        policy: Optional[AccessPolicy] = None,
-        encryption_key: Optional[str] = None,
+        tab: str | int | None = None,
+        policy: AccessPolicy | None = None,
+        encryption_key: str | None = None,
     ) -> "SheetManager":
         """Attach to an existing spreadsheet tab, inferring text fields from its header."""
         if not sheet_id:
@@ -353,32 +302,11 @@ class SheetManager:
         sheets = meta.get("sheets") or []
         if not sheets:
             raise NotFoundError(f"Spreadsheet {sheet_id} has no tabs, or was not found.")
-
-        properties = None
-        if tab is None:
-            properties = sheets[0].get("properties", {})
-        elif isinstance(tab, int) and not isinstance(tab, bool):
-            if 0 <= tab < len(sheets):
-                properties = sheets[tab].get("properties", {})
-        elif isinstance(tab, str):
-            for sheet in sheets:
-                candidate = sheet.get("properties", {})
-                if candidate.get("title") == tab:
-                    properties = candidate
-                    break
-        else:
-            raise ValidationError("tab must be a tab title string, a zero-based index, or None.")
-        if properties is None:
-            available = ", ".join(
-                str(sheet.get("properties", {}).get("title", "?")) for sheet in sheets
-            )
-            raise NotFoundError(
-                f"Tab {tab!r} not found in spreadsheet {sheet_id}. Available tabs: {available}."
-            )
-
+        properties = select_tab_properties(sheets, tab, sheet_id)
         tab_title = properties.get("title")
         if not tab_title:
             raise NotFoundError(f"Spreadsheet {sheet_id} has no readable tab title.")
+
         result = await execute(
             connection.service.spreadsheets()
             .values()
@@ -386,19 +314,7 @@ class SheetManager:
             op="from_sheet",
         )
         headers = (result.get("values") or [[]])[0]
-        names = [str(header) for header in headers if header not in (None, "")]
-        if not names:
-            raise ValidationError(
-                f"Tab '{tab_title}' in spreadsheet {sheet_id} has no header row "
-                "to infer a schema from."
-            )
-        if len(names) != len(headers):
-            raise ValidationError(
-                f"Tab '{tab_title}' has a blank header cell; fill or remove it before attaching."
-            )
-        if len(set(names)) != len(names):
-            raise ValidationError(f"Tab '{tab_title}' has duplicate header names.")
-
+        names = infer_header_names(headers, tab_title, sheet_id)
         schema = Schema(
             tab_title, [Field(name, FieldType.STRING, required=False) for name in names]
         )
@@ -415,30 +331,16 @@ class SheetManager:
 
     def _cell(self, field, value: Any) -> Any:
         """Typed cell value for one field — encrypts flagged fields, keeps native types."""
-        if value is None:
-            value = field.resolve_default()
-        if value is None or value == "":
-            return ""
-        value = self.schema._convert_value(value, field.field_type)
-        if field.field_type == FieldType.JSON:
-            # Store JSON as a serialized string (so it round-trips back to an object).
-            value = json.dumps(value, default=str)
-        if isinstance(value, (date, datetime)):
-            value = value.isoformat()
-        if field.encrypted:
-            if self.encryptor is None:
-                raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
-            return self.encryptor.encrypt(value)
-        return value
+        return encode_cell(self.schema, self.encryptor, field, value)
 
-    def _encode_row(self, data: Dict[str, Any]) -> List[Any]:
+    def _encode_row(self, data: dict[str, Any]) -> list[Any]:
         """Validate one record and return its typed cell values."""
         errors = self.schema.validate(data)
         if errors:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
         return [self._cell(field, data.get(field.name)) for field in self.schema.fields]
 
-    def _ensure_known_fields(self, values: Dict[str, Any], action: str) -> None:
+    def _ensure_known_fields(self, values: dict[str, Any], action: str) -> None:
         unknown = sorted(set(values) - set(self._field_map))
         if unknown:
             raise ValidationError(
@@ -447,7 +349,7 @@ class SheetManager:
             )
 
     def _validate_supplied_fields(
-        self, values: Dict[str, Any], *, reject_required_empty: bool = False
+        self, values: dict[str, Any], *, reject_required_empty: bool = False
     ) -> None:
         errors = []
         for name, value in values.items():
@@ -463,127 +365,24 @@ class SheetManager:
         if errors:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
 
-    def _check_update_unique(
+    def _check_final_unique(
         self,
-        updates: Dict[str, Any],
-        matching_records: List[Dict[str, Any]],
-        all_records: List[Dict[str, Any]],
+        writes: list[PlannedWrite],
+        all_records: list[dict[str, Any]],
+        *,
+        exclude_fields: set[str] | None = None,
     ) -> None:
-        for field in self.schema.unique_fields:
-            if field.name not in updates:
-                continue
-            raw = updates[field.name]
-            if raw is None and field.has_default:
-                raw = field.resolve_default()
-            if raw in (None, ""):
-                continue
-            if len(matching_records) > 1:
-                raise DuplicateKeyError(
-                    f"Cannot set unique field '{field.name}' on {len(matching_records)} rows "
-                    "to the same value. Narrow the filters or omit that field."
-                )
-            typed = self.schema._convert_value(raw, field.field_type)
-            row_index = matching_records[0]["_row_index"]
-            if any(
-                row["_row_index"] != row_index and row.get(field.name) == typed
-                for row in all_records
-            ):
-                raise DuplicateKeyError(
-                    f"Duplicate value for unique field '{field.name}': {typed!r} already exists."
-                )
-
-    def _check_upsert_unique(
-        self,
-        deduped: Dict[Any, Dict[str, Any]],
-        by_key: Dict[Any, List[Dict[str, Any]]],
-        key: str,
-    ) -> None:
-        unique_fields = [field for field in self.schema.unique_fields if field.name != key]
-        if not unique_fields:
-            return
-
-        existing = [row for rows in by_key.values() for row in rows]
-        updates_by_row = {
-            row["_row_index"]: record
-            for key_value, record in deduped.items()
-            for row in by_key.get(key_value, [])
-        }
-        assignments: Dict[str, List[tuple]] = {field.name: [] for field in unique_fields}
-        for key_value, record in deduped.items():
-            matches = by_key.get(key_value, [])
-            for field in unique_fields:
-                if field.name in record:
-                    raw = record[field.name]
-                    if raw is None and field.default is not None:
-                        raw = field.default
-                elif not matches and field.default is not None:
-                    raw = field.default
-                else:
-                    continue
-                if raw in (None, ""):
-                    continue
-                typed = self.schema._convert_value(raw, field.field_type)
-                if len(matches) > 1:
-                    raise DuplicateKeyError(
-                        f"Cannot set unique field '{field.name}' on {len(matches)} rows "
-                        "to the same value. Resolve the duplicate key rows first."
-                    )
-                assignments[field.name].append((typed, key_value, matches))
-
-        for field in unique_fields:
-            seen = set()
-            for typed, _, matches in assignments[field.name]:
-                if typed in seen:
-                    raise DuplicateKeyError(
-                        f"Duplicate value for unique field '{field.name}': {typed!r} "
-                        "appears more than once in this batch."
-                    )
-                seen.add(typed)
-                own_rows = {row["_row_index"] for row in matches}
-                for row in existing:
-                    if row["_row_index"] in own_rows:
-                        continue
-                    updating = updates_by_row.get(row["_row_index"])
-                    if updating and field.name in updating:
-                        final_raw = updating[field.name]
-                        if final_raw is None and field.default is not None:
-                            final_raw = field.default
-                    else:
-                        final_raw = row.get(field.name)
-                    if final_raw in (None, ""):
-                        continue
-                    final = self.schema._convert_value(final_raw, field.field_type)
-                    if final == typed:
-                        raise DuplicateKeyError(
-                            f"Duplicate value for unique field '{field.name}': {typed!r} "
-                            "already exists."
-                        )
+        validate_final_uniqueness(self.schema, all_records, writes, exclude_fields=exclude_fields)
 
     def _decode_value(self, field, value: Any) -> Any:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
-        if value is None or value == "":
-            return None
-        if field.encrypted:
-            if self.encryptor is None:
-                raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
-            try:
-                value = self.encryptor.decrypt(value)
-            except EncryptionError:
-                raise
-            except Exception as e:
-                raise EncryptionError(f"Failed to decrypt field '{field.name}'.") from e
-        try:
-            return self.schema._convert_value(value, field.field_type)
-        except ValidationError:
-            if field.field_type == FieldType.BOOLEAN:
-                raise
-            return str(value)
+        return decode_cell(self.schema, self.encryptor, field, value)
 
-    async def insert(self, data: Dict[str, Any]) -> None:
+    async def insert(self, data: dict[str, Any]) -> None:
         """Insert a single record."""
         await self.bulk_insert([data])
 
-    async def bulk_insert(self, records: List[Dict[str, Any]]) -> int:
+    async def bulk_insert(self, records: list[dict[str, Any]]) -> int:
         """Insert many records in a single append call. Returns the number inserted."""
         self._require_sheet()
         self.policy.ensure_writable("insert")
@@ -598,7 +397,7 @@ class SheetManager:
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
         return len(rows)
 
-    async def _append_rows(self, rows: List[List[Any]]) -> None:
+    async def _append_rows(self, rows: list[list[Any]]) -> None:
         """Append already-encoded rows to the tab (no validation or uniqueness check)."""
         await execute(
             self._values().append(
@@ -611,36 +410,23 @@ class SheetManager:
             idempotent=False,
         )
 
-    async def _check_unique(self, records: List[Dict[str, Any]]) -> None:
+    async def _check_unique(self, records: list[dict[str, Any]]) -> None:
         """Reject a batch that would duplicate any `unique`/`primary_key` field."""
-        if not self.schema.unique_fields:
-            return
-        existing = await self._read_indexed()
-        for field in self.schema.unique_fields:
-            seen = {r.get(field.name) for r in existing if r.get(field.name) not in (None, "")}
-            for record in records:
-                value = record.get(field.name)
-                if value in (None, ""):
-                    continue
-                typed = self.schema._convert_value(value, field.field_type)
-                if typed in seen:
-                    raise DuplicateKeyError(
-                        f"Duplicate value for unique field '{field.name}': {typed!r} "
-                        f"already exists. Use upsert() to insert-or-update, or change it."
-                    )
-                seen.add(typed)
+        existing = await self._read_indexed() if self.schema.unique_fields else []
+        writes = [PlannedWrite(record, insert=True, context="insert") for record in records]
+        self._check_final_unique(writes, existing)
 
     async def from_dataframe(self, df) -> int:
         """Insert every row of a pandas DataFrame in bulk. Returns the number inserted."""
         return await self.bulk_insert(df.to_dict("records"))
 
-    async def to_dataframe(self, filters: Optional[Dict[str, Any]] = None):
+    async def to_dataframe(self, filters: dict[str, Any] | None = None):
         """Read records into a pandas DataFrame (install the `pandas` extra)."""
         import pandas as pd
 
         return pd.DataFrame(await self.read(filters))
 
-    def _create_header_row(self) -> List[Dict]:
+    def _create_header_row(self) -> list[dict]:
         """Create header row based on schema fields."""
         return [
             {
@@ -656,93 +442,35 @@ class SheetManager:
 
     @staticmethod
     def _validate_count(value: Any, name: str) -> int:
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValidationError(f"{name} must be a non-negative integer.")
-        return value
+        return validate_count(value, name)
 
-    def _sort_keys(self, sort: Optional[Union[str, Sequence[str]]]) -> List[Tuple[str, bool]]:
+    def _sort_keys(self, sort: str | Sequence[str] | None) -> list[tuple[str, bool]]:
         """Normalize read() sort input to ``[(field, descending), ...]``."""
-        if sort is None:
-            return []
-        if isinstance(sort, str):
-            raw_keys = [sort]
-        else:
-            try:
-                raw_keys = list(sort)
-            except TypeError as e:
-                raise ValidationError(
-                    "sort must be a field name or a sequence of field names."
-                ) from e
-        keys = []
-        for item in raw_keys:
-            if not isinstance(item, str) or not item:
-                raise ValidationError("sort keys must be non-empty field-name strings.")
-            descending = item.startswith("-")
-            name = item[1:] if descending else item
-            if not name:
-                raise ValidationError("sort key '-' does not name a field.")
-            if name not in self._field_map:
-                raise ValidationError(
-                    f"Unknown sort field '{name}'. Fields: {', '.join(self._field_map)}."
-                )
-            keys.append((name, descending))
-        return keys
+        return normalize_sort_keys(sort, self._field_map)
 
-    def _projection(self, fields: Optional[Union[str, Sequence[str]]]) -> Optional[List[str]]:
+    def _projection(self, fields: str | Sequence[str] | None) -> list[str] | None:
         """Normalize and validate the optional read() field projection."""
-        if fields is None:
-            return None
-        if isinstance(fields, str):
-            projection = [fields]
-        else:
-            try:
-                projection = list(fields)
-            except TypeError as e:
-                raise ValidationError(
-                    "fields must be a field name or a sequence of field names."
-                ) from e
-        for name in projection:
-            if not isinstance(name, str) or name not in self._field_map:
-                raise ValidationError(
-                    f"Unknown field '{name}' in fields. Fields: {', '.join(self._field_map)}."
-                )
-        return projection
+        return normalize_projection(fields, self._field_map)
 
     @staticmethod
     def _compare_scalar(left: Any, right: Any) -> int:
-        try:
-            return (left > right) - (left < right)
-        except TypeError:
-            left_text, right_text = str(left), str(right)
-            return (left_text > right_text) - (left_text < right_text)
+        from ._rows import compare_scalar
 
-    def _sort_records(self, records: List[Dict[str, Any]], keys: List[Tuple[str, bool]]) -> None:
+        return compare_scalar(left, right)
+
+    def _sort_records(self, records: list[dict[str, Any]], keys: list[tuple[str, bool]]) -> None:
         """Stable multi-key sort; None values always sort last, even descending."""
-
-        def compare(left: Dict[str, Any], right: Dict[str, Any]) -> int:
-            for name, descending in keys:
-                left_value = left.get(name)
-                right_value = right.get(name)
-                if left_value is None or right_value is None:
-                    if left_value is None and right_value is None:
-                        continue
-                    return 1 if left_value is None else -1
-                result = self._compare_scalar(left_value, right_value)
-                if result:
-                    return -result if descending else result
-            return 0
-
-        records.sort(key=cmp_to_key(compare))
+        sort_records(records, keys)
 
     async def read(
         self,
-        filters: Optional[Dict[str, Any]] = None,
+        filters: dict[str, Any] | None = None,
         *,
-        limit: Optional[int] = None,
+        limit: int | None = None,
         offset: int = 0,
-        sort: Optional[Union[str, Sequence[str]]] = None,
-        fields: Optional[Union[str, Sequence[str]]] = None,
-    ) -> List[Dict[str, Any]]:
+        sort: str | Sequence[str] | None = None,
+        fields: str | Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Read records matching the filters, as dicts keyed by field name."""
         if limit is not None:
             self._validate_count(limit, "limit")
@@ -767,7 +495,7 @@ class SheetManager:
         self.policy.emit({"op": "read", "sheet_id": self.sheet_id, "count": len(records)})
         return records
 
-    async def get(self, key_value: Any, *, key: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    async def get(self, key_value: Any, *, key: str | None = None) -> dict[str, Any] | None:
         """Return one row by primary key (or an explicit key field), else None."""
         key = key or self.schema.primary_key
         if not key:
@@ -786,12 +514,12 @@ class SheetManager:
         rows = await self.read({key: typed}, limit=1)
         return rows[0] if rows else None
 
-    async def find_one(self, filters: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    async def find_one(self, filters: dict[str, Any]) -> dict[str, Any] | None:
         """Return the first row matching the filters, else None."""
         rows = await self.read(filters, limit=1)
         return rows[0] if rows else None
 
-    async def count(self, filters: Optional[Dict[str, Any]] = None) -> int:
+    async def count(self, filters: dict[str, Any] | None = None) -> int:
         """Count rows matching the optional filters."""
         rows = await self._read_indexed(filters)
         count = len(rows)
@@ -804,7 +532,7 @@ class SheetManager:
 
         return QueryBuilder(self, fields, native_dates=native_dates)
 
-    def _row_key(self, record: Dict[str, Any], key: Optional[str]) -> Any:
+    def _row_key(self, record: dict[str, Any], key: str | None) -> Any:
         """Identity for diffing in `watch()`: the key field, else the whole row."""
         if key:
             return record.get(key)
@@ -815,14 +543,14 @@ class SheetManager:
         self,
         *,
         interval: float = 2.0,
-        filters: Optional[Dict[str, Any]] = None,
-        key: Optional[str] = None,
+        filters: dict[str, Any] | None = None,
+        key: str | None = None,
         emit_initial: bool = True,
     ):
         """Poll the tab and yield change events as rows are added/updated/removed."""
         self._require_sheet()
         key = key or self.schema.primary_key
-        previous: Dict[Any, Dict[str, Any]] = {}
+        previous: dict[Any, dict[str, Any]] = {}
         first = True
         while True:
             try:
@@ -854,7 +582,7 @@ class SheetManager:
             first = False
             await asyncio.sleep(interval)
 
-    async def _read_indexed(self, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    async def _read_indexed(self, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """Read rows with their 0-based sheet row index for update/delete machinery."""
         self._require_sheet()
         await self._ensure_connected()
@@ -867,45 +595,13 @@ class SheetManager:
             ),
             op="read",
         )
+        return decode_grid_records(
+            result.get("values") or [], self._field_map, self._decode_value, filters
+        )
 
-        values = result.get("values")
-        if not values or len(values) <= 1:  # Missing or header-only
-            return []
-
-        headers = values[0]
-        records = []
-        for row_index, row in enumerate(values[1:], start=1):
-            record = {}
-
-            # Pad row with empty strings if necessary
-            row_data = row + [""] * (len(headers) - len(row))
-
-            for header, value in zip(headers, row_data):
-                header_key = str(header) if header is not None else ""
-                field = self._field_map.get(header_key)
-                if field:
-                    record[header_key] = self._decode_value(field, value)
-
-            # 0-based sheet row index (header is row 0) — used by update/delete.
-            record["_row_index"] = row_index
-
-            if filters and not self._matches_filters(record, filters):
-                continue
-
-            records.append(record)
-
-        return records
-
-    def _matches_filters(self, record: Dict[str, Any], filters: Dict[str, Any]) -> bool:
+    def _matches_filters(self, record: dict[str, Any], filters: dict[str, Any]) -> bool:
         """Check whether a record matches all filters (equality or operator dicts)."""
-        for field, cond in filters.items():
-            actual = record.get(field)
-            if isinstance(cond, dict):
-                if not all(_match_op(actual, op, target) for op, target in cond.items()):
-                    return False
-            elif actual != cond:
-                return False
-        return True
+        return matches_filters(record, filters)
 
     def column(self, field_name: str) -> str:
         """Return the spreadsheet column letter (A, B, …) for a schema field."""
@@ -914,7 +610,7 @@ class SheetManager:
             raise ValidationError(f"Unknown field: {field_name}. Fields: {', '.join(names)}.")
         return _col_letter(names.index(field_name))
 
-    async def query(self, sql: str) -> List[Dict[str, Any]]:
+    async def query(self, sql: str) -> list[dict[str, Any]]:
         """Run a Google Visualization (gviz) query against this tab, server-side."""
         self._require_sheet()
         await self._ensure_connected()
@@ -961,23 +657,11 @@ class SheetManager:
         self._tab_id_cache.pop(cache_key, None)
         raise NotFoundError(f"Tab '{self.schema.name}' not found in spreadsheet {self.sheet_id}.")
 
-    def _update_field_cells(self, row_index: int, changes: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _update_field_cells(self, row_index: int, changes: dict[str, Any]) -> list[dict[str, Any]]:
         """Build one ``values().batchUpdate`` data item per *changed* field of a row."""
-        data: List[Dict[str, Any]] = []
-        row_number = row_index + 1
-        for col_index, field in enumerate(self.schema.fields):
-            if field.name not in changes:
-                continue
-            value = self._cell(field, changes[field.name])
-            data.append(
-                {
-                    "range": f"{_quote_tab(self.schema.name)}!{_col_letter(col_index)}{row_number}",
-                    "values": [[value]],
-                }
-            )
-        return data
+        return update_field_cells(self.schema, row_index, changes, self._cell)
 
-    async def update(self, filters: Dict[str, Any], updates: Dict[str, Any]) -> int:
+    async def update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
         """Update records matching the filters. Returns the number of rows updated."""
         if not filters:
             raise ValidationError(
@@ -993,13 +677,16 @@ class SheetManager:
         if not matching_records:
             logger.info("No rows found matching the filters")
             return 0
-        self._check_update_unique(updates, matching_records, all_records)
+        planned_updates = materialize_unique_defaults(self.schema, updates)
+        targets = tuple(record["_row_index"] for record in matching_records)
+        self._check_final_unique(
+            [PlannedWrite(planned_updates, targets, context="update")], all_records
+        )
 
-        # Write only the changed cells (not the whole row), so concurrent edits to different
-        # fields of the same row don't clobber each other.
-        data: List[Dict[str, Any]] = []
+        # Target only changed cells so concurrent edits to other fields aren't clobbered.
+        data: list[dict[str, Any]] = []
         for record in matching_records:
-            data.extend(self._update_field_cells(record["_row_index"], updates))
+            data.extend(self._update_field_cells(record["_row_index"], planned_updates))
         if data:
             await self._batch_values(data, op="update")
         self.policy.emit(
@@ -1007,67 +694,30 @@ class SheetManager:
         )
         return len(matching_records)
 
-    async def upsert(self, data: Dict[str, Any], *, key: Optional[str] = None) -> str:
+    async def upsert(self, data: dict[str, Any], *, key: str | None = None) -> str:
         """Insert ``data``, or update the existing row with the same key."""
         result = await self.bulk_upsert([data], key=key)
         return "updated" if result["updated"] else "inserted"
 
     async def bulk_upsert(
-        self, records: List[Dict[str, Any]], *, key: Optional[str] = None
-    ) -> Dict[str, int]:
+        self, records: list[dict[str, Any]], *, key: str | None = None
+    ) -> dict[str, int]:
         """Insert-or-update many records keyed on ``key`` (default: the primary key)."""
         self._require_sheet()
         self.policy.ensure_writable("upsert")
-        key = key or self.schema.primary_key
-        if not key:
-            raise ValidationError(
-                "upsert needs a key. Declare one with Field(..., primary_key=True), "
-                "or pass key='<field>' to match on a specific field."
-            )
-        if key not in self._field_map:
-            raise ValidationError(
-                f"Unknown key field '{key}'. Fields: {', '.join(self._field_map)}."
-            )
-
-        field = self._field_map[key]
-        # Last-write-wins within the batch; key the dict by the typed key value.
-        deduped: Dict[Any, Dict[str, Any]] = {}
-        for record in records:
-            self._ensure_known_fields(record, "upsert")
-            value = record.get(key)
-            if value in (None, ""):
-                raise ValidationError(f"upsert requires a value for key field '{key}'.")
-            deduped[self.schema._convert_value(value, field.field_type)] = record
+        key, key_field = self._upsert_key(key)
+        deduped = self._dedupe_upsert_records(records, key, key_field)
         if not deduped:
             return {"inserted": 0, "updated": 0}
 
         await self._ensure_connected()
         existing = await self._read_indexed()
-        # Key value -> the existing records (a list, in case legacy data has duplicates).
-        by_key: Dict[Any, List[Dict[str, Any]]] = {}
+        by_key: dict[Any, list[dict[str, Any]]] = {}
         for record in existing:
             by_key.setdefault(record.get(key), []).append(record)
 
-        to_append: List[List[Any]] = []
-        update_data: List[Dict[str, Any]] = []
-        updated_rows = 0
-        resolved_deduped: Dict[Any, Dict[str, Any]] = {}
-        for key_value, record in deduped.items():
-            matches = by_key.get(key_value)
-            if matches:
-                self._validate_supplied_fields(record, reject_required_empty=True)
-                resolved_deduped[key_value] = record
-                for existing_row in matches:
-                    # Only the supplied fields are written (targeted cells); omitted fields
-                    # keep their current value and aren't touched.
-                    update_data.extend(self._update_field_cells(existing_row["_row_index"], record))
-                    updated_rows += 1
-            else:
-                materialized = self.schema.apply_defaults(record)
-                resolved_deduped[key_value] = materialized
-                to_append.append(self._encode_row(materialized))
-
-        self._check_upsert_unique(resolved_deduped, by_key, key)
+        to_append, update_data, updated_rows, writes = self._plan_upserts(deduped, by_key)
+        self._check_final_unique(writes, existing, exclude_fields={key})
         if update_data:
             await self._batch_values(update_data, op="upsert")
         if to_append:
@@ -1083,7 +733,60 @@ class SheetManager:
         )
         return {"inserted": len(to_append), "updated": updated_rows}
 
-    async def delete(self, filters: Dict[str, Any], *, confirm: bool = False) -> int:
+    def _upsert_key(self, key: str | None):
+        key = key or self.schema.primary_key
+        if not key:
+            raise ValidationError(
+                "upsert needs a key. Declare one with Field(..., primary_key=True), "
+                "or pass key='<field>' to match on a specific field."
+            )
+        if key not in self._field_map:
+            raise ValidationError(
+                f"Unknown key field '{key}'. Fields: {', '.join(self._field_map)}."
+            )
+        return key, self._field_map[key]
+
+    def _dedupe_upsert_records(
+        self, records: list[dict[str, Any]], key: str, key_field
+    ) -> dict[Any, dict[str, Any]]:
+        # Last write wins inside one batch.
+        deduped: dict[Any, dict[str, Any]] = {}
+        for record in records:
+            self._ensure_known_fields(record, "upsert")
+            value = record.get(key)
+            if value in (None, ""):
+                raise ValidationError(f"upsert requires a value for key field '{key}'.")
+            deduped[self.schema._convert_value(value, key_field.field_type)] = record
+        return deduped
+
+    def _plan_upserts(
+        self,
+        deduped: dict[Any, dict[str, Any]],
+        by_key: dict[Any, list[dict[str, Any]]],
+    ) -> tuple[list[list[Any]], list[dict[str, Any]], int, list[PlannedWrite]]:
+        to_append: list[list[Any]] = []
+        update_data: list[dict[str, Any]] = []
+        updated_rows = 0
+        writes: list[PlannedWrite] = []
+        for key_value, record in deduped.items():
+            matches = by_key.get(key_value)
+            if matches:
+                planned_record = materialize_unique_defaults(self.schema, record)
+                self._validate_supplied_fields(planned_record, reject_required_empty=True)
+                targets = tuple(row["_row_index"] for row in matches)
+                writes.append(PlannedWrite(planned_record, targets, context="upsert"))
+                for existing_row in matches:
+                    update_data.extend(
+                        self._update_field_cells(existing_row["_row_index"], planned_record)
+                    )
+                    updated_rows += 1
+            else:
+                materialized = self.schema.apply_defaults(record)
+                writes.append(PlannedWrite(materialized, insert=True, context="upsert"))
+                to_append.append(self._encode_row(materialized))
+        return to_append, update_data, updated_rows, writes
+
+    async def delete(self, filters: dict[str, Any], *, confirm: bool = False) -> int:
         """Delete rows matching the filters. Returns the number of rows deleted."""
         if not filters:
             raise ValidationError(
@@ -1134,89 +837,32 @@ class SheetManager:
         self,
         *,
         x: str,
-        y: Union[str, List[str]],
+        y: str | list[str],
         kind: str = "COLUMN",
         title: str = "",
-        anchor_col: Optional[int] = None,
+        anchor_col: int | None = None,
     ) -> int:
         """Embed a native chart in the spreadsheet (no extra dependencies)."""
         self._require_sheet()
         self.policy.ensure_writable("chart")
-        kind = kind.upper()
-        if kind not in _CHART_TYPES:
-            raise ValidationError(
-                f"Unknown chart kind '{kind}'. Use one of: {', '.join(sorted(_CHART_TYPES))}."
-            )
-        y_fields = [y] if isinstance(y, str) else list(y)
-        if not y_fields:
-            raise ValidationError("chart() needs at least one y field to plot.")
-        for name in [x, *y_fields]:
-            if name not in self._field_map:
-                raise ValidationError(
-                    f"Unknown field '{name}'. Fields: {', '.join(self._field_map)}."
-                )
-
+        kind, y_fields = validate_chart_args(kind, x, y, self._field_map)
         await self._ensure_connected()
         sheet_id, rows = await self._grid_extent()
         if rows <= 1:
             raise ValidationError("No data rows to chart — insert records first.")
 
         index = {field.name: i for i, field in enumerate(self.schema.fields)}
-
-        def _source(col: int) -> Dict[str, Any]:
-            return {
-                "sources": [
-                    {
-                        "sheetId": sheet_id,
-                        "startRowIndex": 0,
-                        "endRowIndex": rows,
-                        "startColumnIndex": col,
-                        "endColumnIndex": col + 1,
-                    }
-                ]
-            }
-
-        if kind == "PIE":
-            spec = {
-                "title": title or self.schema.name,
-                "pieChart": {
-                    "legendPosition": "RIGHT_LEGEND",
-                    "domain": {"sourceRange": _source(index[x])},
-                    "series": {"sourceRange": _source(index[y_fields[0]])},
-                },
-            }
-        else:
-            spec = {
-                "title": title or self.schema.name,
-                "basicChart": {
-                    "chartType": kind,
-                    "legendPosition": "BOTTOM_LEGEND",
-                    "headerCount": 1,
-                    "domains": [{"domain": {"sourceRange": _source(index[x])}}],
-                    "series": [
-                        {"series": {"sourceRange": _source(index[name])}, "targetAxis": "LEFT_AXIS"}
-                        for name in y_fields
-                    ],
-                },
-            }
-
+        spec = chart_spec(
+            kind,
+            title,
+            self.schema.name,
+            sheet_id,
+            rows,
+            index[x],
+            [index[name] for name in y_fields],
+        )
         anchor = anchor_col if anchor_col is not None else len(self.schema.fields) + 1
-        request = {
-            "addChart": {
-                "chart": {
-                    "spec": spec,
-                    "position": {
-                        "overlayPosition": {
-                            "anchorCell": {
-                                "sheetId": sheet_id,
-                                "rowIndex": 0,
-                                "columnIndex": anchor,
-                            }
-                        }
-                    },
-                }
-            }
-        }
+        request = add_chart_request(spec, sheet_id, anchor)
         result = await self._batch_update([request], op="chart", idempotent=False)
         chart_id = result["replies"][0]["addChart"]["chart"]["chartId"]
         logger.info("Added %s chart %s", kind, chart_id)
@@ -1267,7 +913,7 @@ class SheetManager:
         await self._tab_id()
         return self.csv_url
 
-    async def share(self, *, role: Optional[str] = None) -> str:
+    async def share(self, *, role: str | None = None) -> str:
         """Make this spreadsheet accessible to anyone with the link; return its URL."""
         self._require_sheet()
         self.policy.ensure_writable("share")

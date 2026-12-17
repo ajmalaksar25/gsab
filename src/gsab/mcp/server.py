@@ -1,7 +1,7 @@
 """GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
 from dataclasses import replace
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
@@ -16,7 +16,7 @@ from ..utils.errors import execute
 class _ServerState:
     def __init__(self, policy: AccessPolicy):
         self.policy = policy
-        self.managers: Dict[str, SheetManager] = {}
+        self.managers: dict[str, SheetManager] = {}
 
     async def attach(self, sheet_id: str) -> SheetManager:
         """Bind a SheetManager to an existing sheet, inferring text columns from its header."""
@@ -55,14 +55,14 @@ def _url(sheet_id: str) -> str:
     return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
 
 
-def _stringify_row(row: Dict[str, Any]) -> Dict[str, str]:
+def _stringify_row(row: dict[str, Any]) -> dict[str, str]:
     return {k: ("" if v is None else str(v)) for k, v in row.items()}
 
 
-def _make_tools(state: _ServerState) -> Dict[str, tuple]:
+def _make_tools(state: _ServerState) -> dict[str, tuple]:
     async def create_sheet(
-        title: str, columns: List[str], primary_key: Optional[str] = None
-    ) -> Dict[str, str]:
+        title: str, columns: list[str], primary_key: str | None = None
+    ) -> dict[str, str]:
         """Create a new Google Sheet (one tab) with these columns; return its id and URL."""
         fields = [
             Field(c, FieldType.STRING, primary_key=True)
@@ -75,48 +75,48 @@ def _make_tools(state: _ServerState) -> Dict[str, tuple]:
         state.managers[sheet_id] = db
         return {"sheet_id": sheet_id, "url": _url(sheet_id)}
 
-    async def columns(sheet_id: str) -> List[str]:
+    async def columns(sheet_id: str) -> list[str]:
         """List the column names (header row) of a sheet."""
         db = await state.attach(sheet_id)
         return [f.name for f in db.schema.fields]
 
-    async def insert(sheet_id: str, row: Dict[str, Any]) -> str:
+    async def insert(sheet_id: str, row: dict[str, Any]) -> str:
         """Insert one row (a dict of column -> value) into the sheet."""
         db = await state.attach(sheet_id)
         await db.insert(_stringify_row(row))
         return "inserted 1 row"
 
     async def read(
-        sheet_id: str, filters: Optional[Dict[str, Any]] = None, limit: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
+        sheet_id: str, filters: dict[str, Any] | None = None, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         """Read rows as dicts, optionally filtered by equality or operator expressions."""
         db = await state.attach(sheet_id)
         rows = await db.read(filters)
         return rows[:limit] if limit is not None else rows
 
-    async def update(sheet_id: str, filters: Dict[str, Any], changes: Dict[str, Any]) -> str:
+    async def update(sheet_id: str, filters: dict[str, Any], changes: dict[str, Any]) -> str:
         """Update rows matching ``filters``, applying ``changes``. Returns the count changed."""
         db = await state.attach(sheet_id)
         n = await db.update(filters, _stringify_row(changes))
         return f"updated {n} row(s)"
 
-    async def delete(sheet_id: str, filters: Dict[str, Any], confirm: bool = False) -> str:
+    async def delete(sheet_id: str, filters: dict[str, Any], confirm: bool = False) -> str:
         """Delete rows matching filters; pass confirm=True when policy requires it."""
         db = await state.attach(sheet_id)
         n = await db.delete(filters, confirm=confirm)
         return f"Deleted {n} row(s) from '{db.schema.name}'. WARNING: permanent, cannot be undone."
 
-    async def upsert(sheet_id: str, row: Dict[str, Any], key: Optional[str] = None) -> str:
+    async def upsert(sheet_id: str, row: dict[str, Any], key: str | None = None) -> str:
         """Insert ``row``, or update the existing row with the same key (insert-or-update)."""
         db = await state.attach(sheet_id)
         return await db.upsert(_stringify_row(row), key=key)
 
-    async def query(sheet_id: str, sql: str) -> List[Dict[str, Any]]:
+    async def query(sheet_id: str, sql: str) -> list[dict[str, Any]]:
         """Run a server-side Google Visualization query. Columns are letters (A, B, ...)."""
         db = await state.attach(sheet_id)
         return await db.query(sql)
 
-    async def share(sheet_id: str, role: Optional[str] = None) -> Dict[str, str]:
+    async def share(sheet_id: str, role: str | None = None) -> dict[str, str]:
         """Make the sheet accessible to anyone with the link; return the shareable URL."""
         db = await state.attach(sheet_id)
         url = await db.share(role=role)
@@ -128,7 +128,7 @@ def _make_tools(state: _ServerState) -> Dict[str, tuple]:
     }
 
 
-def build_server(*, read_only: bool = False, policy: Optional[AccessPolicy] = None) -> FastMCP:
+def build_server(*, read_only: bool = False, policy: AccessPolicy | None = None) -> FastMCP:
     """Build the GSAB MCP server, bound to an AccessPolicy."""
     base_policy = policy or AccessPolicy()
     state = _ServerState(replace(base_policy, read_only=True) if read_only else base_policy)
@@ -148,7 +148,7 @@ def build_server(*, read_only: bool = False, policy: Optional[AccessPolicy] = No
 mcp = build_server()
 
 
-def main(read_only: bool = False, policy_path: Optional[str] = None) -> None:
+def main(read_only: bool = False, policy_path: str | None = None) -> None:
     """Run the GSAB MCP server over stdio, optionally under an AccessPolicy profile."""
     policy = AccessPolicy.load(policy_path) if policy_path else None
     build_server(read_only=read_only, policy=policy).run()

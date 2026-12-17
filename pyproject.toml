@@ -7,7 +7,7 @@ name = "gsab"
 dynamic = ["version"]
 description = "Google Sheets as a Backend — a database-like interface for Google Sheets."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { file = "LICENSE.md" }
 authors = [{ name = "Ajmal Aksar", email = "ajmalaksar25@gmail.com" }]
 keywords = ["google-sheets", "database", "backend", "spreadsheet", "orm", "cli"]
@@ -73,12 +73,12 @@ addopts = "-q"
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 # Scaffolding templates, recipes & bundled skill examples are user-facing, not library code.
 extend-exclude = ["src/gsab/templates", "src/gsab/cookbook", "src/gsab/skills"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "C4", "SIM", "ERA001"]
+select = ["E", "F", "I", "B", "C4", "SIM", "ERA001", "UP", "C901", "PLR0912", "PLR0915"]
 ignore = ["B008"]  # Typer uses function calls (typer.Option(...)) in defaults
 
 [tool.ruff.lint.per-file-ignores]

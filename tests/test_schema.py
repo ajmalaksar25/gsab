@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, datetime
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
@@ -150,7 +150,7 @@ def test_schema_from_dataclass_maps_types_defaults_optional_and_flags():
         payload: dict
         tags: list
         anything: Any
-        age: Optional[int] = None
+        age: int | None = None
         plan: str = "free"
         events: list = dc_field(default_factory=list)
 
@@ -217,9 +217,7 @@ class DuckUser:
     model_fields = {
         "id": StubFieldInfo(int),
         "name": StubFieldInfo(str, metadata=(SimpleNamespace(min_length=2, max_length=30),)),
-        "age": StubFieldInfo(
-            Optional[int], required=False, metadata=(SimpleNamespace(ge=0, lt=130),)
-        ),
+        "age": StubFieldInfo(int | None, required=False, metadata=(SimpleNamespace(ge=0, lt=130),)),
         "code": StubFieldInfo(
             str, required=False, default="xx", metadata=(SimpleNamespace(pattern=r"[a-z]+"),)
         ),
@@ -251,7 +249,7 @@ def test_schema_from_pydantic_real_model_when_installed():
     class ApiUser(pydantic.BaseModel):
         id: int
         name: str = pydantic.Field(min_length=2, max_length=30)
-        age: Optional[int] = pydantic.Field(default=None, ge=0, lt=130)
+        age: int | None = pydantic.Field(default=None, ge=0, lt=130)
         code: str = pydantic.Field(default="xx", pattern=r"[a-z]+")
 
     schema = Schema.from_pydantic(ApiUser, primary_key="id", unique=("name",))

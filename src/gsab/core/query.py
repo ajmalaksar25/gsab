@@ -8,7 +8,7 @@ import math
 import random
 from datetime import date, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from ..exceptions.custom_exceptions import ValidationError
@@ -42,7 +42,7 @@ def _html_error(text: str, status_code: int = 0):
     )
 
 
-def parse_gviz_response(text: str) -> List[Dict[str, Any]]:
+def parse_gviz_response(text: str) -> list[dict[str, Any]]:
     """Parse the JSONP-wrapped gviz payload into row dicts keyed by column label."""
     if _looks_like_html(text):
         raise _html_error(text)
@@ -62,12 +62,17 @@ def parse_gviz_response(text: str) -> List[Dict[str, Any]]:
     rows = []
     for r in table.get("rows", []):
         cells = r.get("c") or []
-        rows.append({label: (cell.get("v") if cell else None) for label, cell in zip(cols, cells)})
+        rows.append(
+            {
+                label: (cell.get("v") if cell else None)
+                for label, cell in zip(cols, cells, strict=False)
+            }
+        )
     return rows
 
 
 def build_gviz_url(
-    spreadsheet_id: str, sql: str, *, sheet: Optional[str] = None, headers: int = 1
+    spreadsheet_id: str, sql: str, *, sheet: str | None = None, headers: int = 1
 ) -> str:
     """Build the gviz request URL for a query."""
     params = {"tq": sql, "tqx": "out:json", "headers": str(headers)}
@@ -130,15 +135,15 @@ class QueryBuilder:
     }
 
     def __init__(
-        self, manager: "SheetManager", fields: Tuple[str, ...] = (), *, native_dates: bool = False
+        self, manager: SheetManager, fields: tuple[str, ...] = (), *, native_dates: bool = False
     ):
         self._manager = manager
         self._columns = [manager.column(field) for field in fields]
         self._native_dates = native_dates
-        self._where: List[str] = []
-        self._order: List[Tuple[str, bool]] = []
-        self._limit: Optional[int] = None
-        self._offset: Optional[int] = None
+        self._where: list[str] = []
+        self._order: list[tuple[str, bool]] = []
+        self._limit: int | None = None
+        self._offset: int | None = None
 
     @staticmethod
     def _validate_count(value: Any, name: str) -> int:
@@ -160,7 +165,7 @@ class QueryBuilder:
             return format_gviz_literal(converted.isoformat())
         return format_gviz_literal(value)
 
-    def where(self, field: str, op: str, value: Any = None) -> "QueryBuilder":
+    def where(self, field: str, op: str, value: Any = None) -> QueryBuilder:
         """Add an ANDed WHERE condition and return this builder."""
         column = self._manager.column(field)
         if not isinstance(op, str) or op not in self._OPERATORS:
@@ -192,19 +197,19 @@ class QueryBuilder:
     def _equality(self, field: str, column: str, value: Any) -> str:
         return f"{column} = {self._literal(field, value)}"
 
-    def order_by(self, field: str, desc: bool = False) -> "QueryBuilder":
+    def order_by(self, field: str, desc: bool = False) -> QueryBuilder:
         """Add an ORDER BY key; ascending unless ``desc=True``."""
         if not isinstance(desc, bool):
             raise ValidationError("desc must be a boolean.")
         self._order.append((self._manager.column(field), desc))
         return self
 
-    def limit(self, n: int) -> "QueryBuilder":
+    def limit(self, n: int) -> QueryBuilder:
         """Limit the result count (0 is allowed)."""
         self._limit = self._validate_count(n, "limit")
         return self
 
-    def offset(self, n: int) -> "QueryBuilder":
+    def offset(self, n: int) -> QueryBuilder:
         """Skip this many result rows."""
         self._offset = self._validate_count(n, "offset")
         return self
@@ -224,7 +229,7 @@ class QueryBuilder:
             parts.append(f"OFFSET {self._offset}")
         return " ".join(parts)
 
-    async def run(self) -> List[Dict[str, Any]]:
+    async def run(self) -> list[dict[str, Any]]:
         """Execute the built query through the manager's server-side query path."""
         return await self._manager.query(self.to_sql())
 
@@ -253,12 +258,12 @@ async def run_gviz_query(
     spreadsheet_id: str,
     sql: str,
     *,
-    sheet: Optional[str] = None,
+    sheet: str | None = None,
     retries: int = 4,
     base_delay: float = 0.5,
     timeout: float = 30,
     session: Any = None,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Execute a gviz query against a spreadsheet tab and return row dicts."""
     from google.auth.transport.requests import AuthorizedSession
     from requests.exceptions import ChunkedEncodingError, Timeout

@@ -1,6 +1,6 @@
 import asyncio
 import threading
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 from googleapiclient.discovery import build
 
@@ -13,11 +13,11 @@ class SheetConnection:
 
     def __init__(
         self,
-        credentials_path: Optional[str] = None,
+        credentials_path: str | None = None,
         *,
         credentials=None,
-        service_account_file: Optional[str] = None,
-        scopes: Optional[Sequence[str]] = None,
+        service_account_file: str | None = None,
+        scopes: Sequence[str] | None = None,
         interactive: bool = False,
     ):
         self.credentials = credentials

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
 
-
-def run(policy_path: Optional[str] = None) -> None:
+def run(policy_path: str | None = None) -> None:
     """Launch the access-control TUI (needs ``pip install "gsab[tui]"``)."""
     from .app import run as _run
 

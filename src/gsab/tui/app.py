@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import fields
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from textual import on
 from textual.app import App, ComposeResult
@@ -58,12 +58,12 @@ class PolicyConsole(App):
     """
     BINDINGS = [("ctrl+s", "save", "Save profile"), ("q", "quit", "Quit")]
 
-    def __init__(self, policy_path: Optional[str] = None) -> None:
+    def __init__(self, policy_path: str | None = None) -> None:
         super().__init__()
         self.policy_path = policy_path
         self.policy = AccessPolicy.load(policy_path) if policy_path else AccessPolicy()
         # In-memory source of truth for the allowlist (avoids reading deferred widgets).
-        self._sheets: List[str] = list(self.policy.allowed_sheets or [])
+        self._sheets: list[str] = list(self.policy.allowed_sheets or [])
 
     # --- layout --------------------------------------------------------------
 
@@ -138,7 +138,7 @@ class PolicyConsole(App):
                 yield RichLog(id="feed", markup=True, wrap=True, highlight=False, max_lines=1000)
         yield Footer()
 
-    def _switch_row(self, label: str, wid: str, *, value: Optional[bool] = None) -> ComposeResult:
+    def _switch_row(self, label: str, wid: str, *, value: bool | None = None) -> ComposeResult:
         if value is None:
             value = bool(getattr(self.policy, wid, False))
         with Horizontal(classes="row"):
@@ -152,7 +152,7 @@ class PolicyConsole(App):
 
     # --- feed plumbing (post_message is thread-safe, so a worker SheetManager is fine) ---
 
-    def _emit_to_feed(self, event: Dict[str, Any]) -> None:
+    def _emit_to_feed(self, event: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
             self.post_message(ActivityLogged(format_event(event)))
 
@@ -298,6 +298,6 @@ class PolicyConsole(App):
             self.notify(detail, severity="error")
 
 
-def run(policy_path: Optional[str] = None) -> None:
+def run(policy_path: str | None = None) -> None:
     """Launch the TUI (blocks until the user quits)."""
     PolicyConsole(policy_path).run()
