@@ -7,6 +7,26 @@ from typing import Any, Callable, Dict, List, Optional, Union
 
 from ..exceptions.custom_exceptions import ValidationError
 
+_GVIZ_DATE = re.compile(
+    r"^Date\((\d{1,4}),(\d{1,2}),(\d{1,2})"
+    r"(?:,(\d{1,2}),(\d{1,2}),(\d{1,2})(?:,(\d{1,3}))?)?\)$"
+)
+
+
+def _parse_gviz_date(value: str):
+    """Parse gviz's Date(...) literal (its month is 0-indexed) into date/datetime."""
+    match = _GVIZ_DATE.fullmatch(value.strip())
+    if not match:
+        return None
+    year, month, day, hour, minute, second, millisecond = match.groups()
+    month_number = int(month) + 1  # JavaScript/gviz months are 0-indexed.
+    if hour is None:
+        return date(int(year), month_number, int(day))
+    microsecond = int(millisecond or 0) * 1000
+    return datetime(
+        int(year), month_number, int(day), int(hour), int(minute), int(second), microsecond
+    )
+
 
 class FieldType(Enum):
     """Column data types.
@@ -244,12 +264,20 @@ class Schema:
                 if isinstance(value, date):
                     return value
                 if isinstance(value, str):
+                    gviz_value = _parse_gviz_date(value)
+                    if gviz_value is not None:
+                        return gviz_value.date() if isinstance(gviz_value, datetime) else gviz_value
                     return date.fromisoformat(value)
                 raise ValueError("Invalid date format")
             elif field_type == FieldType.DATETIME:
                 if isinstance(value, datetime):
                     return value
                 if isinstance(value, str):
+                    gviz_value = _parse_gviz_date(value)
+                    if gviz_value is not None:
+                        if isinstance(gviz_value, datetime):
+                            return gviz_value
+                        return datetime.combine(gviz_value, datetime.min.time())
                     text = value[:-1] + "+00:00" if value.endswith("Z") else value
                     return datetime.fromisoformat(text)
                 raise ValueError("Invalid datetime format")

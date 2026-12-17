@@ -75,6 +75,11 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
   the write, so duplicates from a single client are rejected — but two clients inserting the
   same new key concurrently can both succeed (no conditional write). `upsert()` closes the
   single-client idempotency gap; for strict cross-client uniqueness, serialize the writes.
+- **Physical row indices can move under a writer**: `update()` and `delete()` capture the
+  row positions they read, then write those positions. If another client inserts rows above
+  or runs a concurrent `delete()` before the write lands, the target's physical row index
+  shifts and the write can hit the row now at that position. Serialize writers that mutate
+  the same tab, or re-read and retry after a conflicting structural edit.
 - **Reads are eventually consistent**; rate limits apply (≈300 reads/min, 60 writes/min per
   project by default).
 - Guidance: treat GSAB as an append-friendly, last-write-wins store. For write-heavy or

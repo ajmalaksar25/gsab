@@ -3,17 +3,21 @@ import json
 import logging
 import os
 import re
+import threading
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Union
 
 from googleapiclient.discovery import build
 
 from ..exceptions.custom_exceptions import (
+    APIError,
     DuplicateKeyError,
     EncryptionError,
     NotFoundError,
+    QuotaExceededError,
     ValidationError,
 )
+from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
 from ..utils.encryption import Encryptor
 from ..utils.errors import execute
 from .connection import SheetConnection
@@ -38,6 +42,24 @@ _OPERATORS = (
 # Google chart types: `basicChart` covers most; PIE uses its own spec.
 _BASIC_CHARTS = frozenset({"COLUMN", "BAR", "LINE", "AREA", "SCATTER", "COMBO", "STEPPED_AREA"})
 _CHART_TYPES = _BASIC_CHARTS | {"PIE"}
+
+
+def _col_letter(idx: int) -> str:
+    """Return the A1 column letters for a 0-based column index (0 -> A, 26 -> AA)."""
+    if idx < 0:
+        raise ValidationError(f"Column index must be non-negative, got {idx}.")
+    letters = ""
+    while True:
+        idx, rem = divmod(idx, 26)
+        letters = chr(ord("A") + rem) + letters
+        if idx == 0:
+            return letters
+        idx -= 1
+
+
+def _quote_tab(tab: str) -> str:
+    """Quote a tab name for A1 notation, escaping embedded single quotes."""
+    return "'" + tab.replace("'", "''") + "'"
 
 
 def _match_op(actual: Any, op: str, target: Any) -> bool:
@@ -112,7 +134,10 @@ class SheetManager:
         """Initialize sheet manager."""
         self.connection = connection
         self.schema = schema
-        self.sheet_id = None
+        self._sheet_id = None
+        self._tab_id_cache: Dict[tuple, int] = {}
+        self._drive_service = None
+        self._drive_lock = threading.Lock()
         self.policy = policy or AccessPolicy()
         self._created_ids: set[str] = set()
         self._field_map = {field.name: field for field in self.schema.fields}
@@ -129,6 +154,19 @@ class SheetManager:
             self.encryptor = Encryptor(key)
         else:
             self.encryptor = None
+
+    @property
+    def sheet_id(self) -> Optional[str]:
+        """The bound spreadsheet id."""
+        return self._sheet_id
+
+    @sheet_id.setter
+    def sheet_id(self, value: Optional[str]) -> None:
+        # Tab numeric ids are only valid for a particular spreadsheet. Changing the
+        # binding must never reuse metadata fetched for the previous spreadsheet.
+        if value != self._sheet_id:
+            self._tab_id_cache.clear()
+        self._sheet_id = value
 
     def _require_sheet(self) -> None:
         """Ensure a spreadsheet is bound (and policy-allowed) before an operation runs."""
@@ -160,7 +198,12 @@ class SheetManager:
             "properties": {"title": title},
             "sheets": [
                 {
-                    "properties": {"title": self.schema.name},
+                    "properties": {
+                        "title": self.schema.name,
+                        # Sheets default to 26 columns; size wide grids up front so schemas
+                        # beyond Z accept writes, with two spare columns for chart anchoring.
+                        "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
+                    },
                     "data": [{"rowData": {"values": self._create_header_row()}}],
                 }
             ],
@@ -321,15 +364,6 @@ class SheetManager:
                             "already exists."
                         )
 
-    def _user_entered(self, field, value: Any) -> Dict[str, Any]:
-        """Build a typed Sheets ``userEnteredValue`` for the update path."""
-        cell = self._cell(field, value)
-        if isinstance(cell, bool):
-            return {"boolValue": cell}
-        if isinstance(cell, (int, float)):
-            return {"numberValue": cell}
-        return {"stringValue": str(cell)}
-
     def _decode_value(self, field, value: Any) -> Any:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
         if value is None or value == "":
@@ -391,7 +425,7 @@ class SheetManager:
             .values()
             .append(
                 spreadsheetId=self.sheet_id,
-                range=f"{self.schema.name}!A:A",
+                range=f"{_quote_tab(self.schema.name)}!A:A",
                 valueInputOption="RAW",
                 body={"values": rows},
             ),
@@ -520,8 +554,22 @@ class SheetManager:
         previous: Dict[Any, Dict[str, Any]] = {}
         first = True
         while True:
-            rows = await self.read(filters)
-            current = {self._row_key(r, key): r for r in rows}
+            try:
+                rows = await self.read(filters)
+            except (GSABConnectionError, QuotaExceededError, APIError) as e:
+                # A watcher should survive a dropped connection or a burst of rate limiting;
+                # the retry layer has already backed off, so skip this poll and recover.
+                logger.warning("watch poll failed transiently; retrying next interval: %s", e)
+                await asyncio.sleep(interval)
+                continue
+            current = {}
+            for record in rows:
+                row_key = self._row_key(record, key)
+                # Rows still being edited often have no key yet. They are incomplete input,
+                # not one shared "" identity to diff against.
+                if key and row_key in (None, ""):
+                    continue
+                current[row_key] = record
             if first:
                 if emit_initial and current:
                     yield {"added": list(current.values()), "updated": [], "removed": []}
@@ -545,7 +593,7 @@ class SheetManager:
             .values()
             .get(
                 spreadsheetId=self.sheet_id,
-                range=f"{self.schema.name}!A:Z",
+                range=_quote_tab(self.schema.name),
                 valueRenderOption="UNFORMATTED_VALUE",
                 dateTimeRenderOption="FORMATTED_STRING",
             ),
@@ -598,7 +646,7 @@ class SheetManager:
         names = [f.name for f in self.schema.fields]
         if field_name not in names:
             raise ValidationError(f"Unknown field: {field_name}. Fields: {', '.join(names)}.")
-        return chr(ord("A") + names.index(field_name))
+        return _col_letter(names.index(field_name))
 
     async def query(self, sql: str) -> List[Dict[str, Any]]:
         """Run a Google Visualization (gviz) query against this tab, server-side.
@@ -617,8 +665,12 @@ class SheetManager:
         await self._ensure_connected()
         from .query import run_gviz_query
 
-        rows = run_gviz_query(
-            self.connection.credentials, self.sheet_id, sql, sheet=self.schema.name
+        session = None
+        authorized_session = getattr(self.connection, "authorized_session", None)
+        if callable(authorized_session):
+            session = authorized_session()
+        rows = await run_gviz_query(
+            self.connection.credentials, self.sheet_id, sql, sheet=self.schema.name, session=session
         )
         for row in rows:
             for key, value in row.items():
@@ -635,47 +687,45 @@ class SheetManager:
         return rows
 
     async def _tab_id(self) -> int:
-        """Return this tab's numeric ``sheetId`` (not the spreadsheet id)."""
+        """Return this tab's numeric ``sheetId`` (not the spreadsheet id), cached per binding."""
+        cache_key = (self.sheet_id, self.schema.name)
+        if cache_key in self._tab_id_cache:
+            return self._tab_id_cache[cache_key]
         meta = await execute(
-            self.connection.service.spreadsheets().get(spreadsheetId=self.sheet_id),
+            self.connection.service.spreadsheets().get(
+                spreadsheetId=self.sheet_id, fields="sheets.properties(sheetId,title)"
+            ),
             op="metadata",
         )
         for sheet in meta["sheets"]:
             if sheet["properties"]["title"] == self.schema.name:
-                return sheet["properties"]["sheetId"]
+                tab_id = sheet["properties"]["sheetId"]
+                self._tab_id_cache[cache_key] = tab_id
+                return tab_id
         raise NotFoundError(f"Tab '{self.schema.name}' not found in spreadsheet {self.sheet_id}.")
 
-    def _update_field_cells(
-        self, sheet_id: int, row_index: int, changes: Dict[str, Any]
-    ) -> List[Dict[str, Any]]:
-        """Build one ``updateCells`` request per *changed* field of a row.
+    def _update_field_cells(self, row_index: int, changes: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Build one ``values().batchUpdate`` data item per *changed* field of a row.
 
         Targeted per-cell writes — not the whole row — so two clients editing different
         fields of the same row don't clobber each other (only a true same-cell edit is
         last-write-wins; Sheets has no conditional write). Only fields present in
-        ``changes`` are written; ``row_index`` is 0-based (header = 0).
+        ``changes`` are written; ``row_index`` is 0-based (header = 0). A1 ranges need no
+        numeric tab id, so this write path avoids a metadata round-trip entirely.
         """
-        requests: List[Dict[str, Any]] = []
+        data: List[Dict[str, Any]] = []
+        row_number = row_index + 1
         for col_index, field in enumerate(self.schema.fields):
             if field.name not in changes:
                 continue
-            value = self._user_entered(field, changes[field.name])
-            requests.append(
+            value = self._cell(field, changes[field.name])
+            data.append(
                 {
-                    "updateCells": {
-                        "range": {
-                            "sheetId": sheet_id,
-                            "startRowIndex": row_index,
-                            "endRowIndex": row_index + 1,
-                            "startColumnIndex": col_index,
-                            "endColumnIndex": col_index + 1,
-                        },
-                        "rows": [{"values": [{"userEnteredValue": value}]}],
-                        "fields": "userEnteredValue",
-                    }
+                    "range": f"{_quote_tab(self.schema.name)}!{_col_letter(col_index)}{row_number}",
+                    "values": [[value]],
                 }
             )
-        return requests
+        return data
 
     async def update(self, filters: Dict[str, Any], updates: Dict[str, Any]) -> int:
         """Update records matching the filters. Returns the number of rows updated."""
@@ -695,16 +745,18 @@ class SheetManager:
             return 0
         self._check_update_unique(updates, matching_records, all_records)
 
-        sheet_id = await self._tab_id()
         # Write only the changed cells (not the whole row), so concurrent edits to different
         # fields of the same row don't clobber each other.
-        requests: List[Dict[str, Any]] = []
+        data: List[Dict[str, Any]] = []
         for record in matching_records:
-            requests.extend(self._update_field_cells(sheet_id, record["_row_index"], updates))
-        if requests:
+            data.extend(self._update_field_cells(record["_row_index"], updates))
+        if data:
             await execute(
-                self.connection.service.spreadsheets().batchUpdate(
-                    spreadsheetId=self.sheet_id, body={"requests": requests}
+                self.connection.service.spreadsheets()
+                .values()
+                .batchUpdate(
+                    spreadsheetId=self.sheet_id,
+                    body={"valueInputOption": "RAW", "data": data},
                 ),
                 op="update",
             )
@@ -782,21 +834,16 @@ class SheetManager:
             by_key.setdefault(record.get(key), []).append(record)
 
         to_append: List[List[Any]] = []
-        update_requests: List[Dict[str, Any]] = []
+        update_data: List[Dict[str, Any]] = []
         updated_rows = 0
-        sheet_id: Optional[int] = None
         for key_value, record in deduped.items():
             matches = by_key.get(key_value)
             if matches:
                 self._validate_supplied_fields(record, reject_required_empty=True)
-                if sheet_id is None:
-                    sheet_id = await self._tab_id()
                 for existing_row in matches:
                     # Only the supplied fields are written (targeted cells); omitted fields
                     # keep their current value and aren't touched.
-                    update_requests.extend(
-                        self._update_field_cells(sheet_id, existing_row["_row_index"], record)
-                    )
+                    update_data.extend(self._update_field_cells(existing_row["_row_index"], record))
                     updated_rows += 1
             else:
                 to_append.append(self._encode_row(record))
@@ -804,10 +851,13 @@ class SheetManager:
         self._check_upsert_unique(deduped, by_key, key)
         if to_append:
             await self._append_rows(to_append)
-        if update_requests:
+        if update_data:
             await execute(
-                self.connection.service.spreadsheets().batchUpdate(
-                    spreadsheetId=self.sheet_id, body={"requests": update_requests}
+                self.connection.service.spreadsheets()
+                .values()
+                .batchUpdate(
+                    spreadsheetId=self.sheet_id,
+                    body={"valueInputOption": "RAW", "data": update_data},
                 ),
                 op="upsert",
             )
@@ -873,9 +923,11 @@ class SheetManager:
         result = await execute(
             self.connection.service.spreadsheets()
             .values()
-            .get(spreadsheetId=self.sheet_id, range=f"{self.schema.name}!A:A"),
+            .get(spreadsheetId=self.sheet_id, range=_quote_tab(self.schema.name)),
             op="extent",
         )
+        # Reading the whole tab (not A:A) counts rows whose key column is blank but which
+        # have data in another column, so charts don't silently truncate their source range.
         return sheet_id, len(result.get("values", []))
 
     async def chart(
@@ -912,6 +964,8 @@ class SheetManager:
                 f"Unknown chart kind '{kind}'. Use one of: {', '.join(sorted(_CHART_TYPES))}."
             )
         y_fields = [y] if isinstance(y, str) else list(y)
+        if not y_fields:
+            raise ValidationError("chart() needs at least one y field to plot.")
         for name in [x, *y_fields]:
             if name not in self._field_map:
                 raise ValidationError(
@@ -1013,8 +1067,15 @@ class SheetManager:
         self.policy.emit({"op": "rename_sheet", "sheet_id": self.sheet_id, "title": new_title})
 
     def _drive(self):
-        """Build a Drive v3 client for ownership-level ops on sheets GSAB created."""
-        return build("drive", "v3", credentials=self.connection.credentials)
+        """Return the cached Drive v3 client for ownership-level ops on sheets GSAB created."""
+        with self._drive_lock:
+            if self._drive_service is None:
+                self._drive_service = build("drive", "v3", credentials=self.connection.credentials)
+            return self._drive_service
+
+    async def _drive_async(self):
+        """Build/reuse the Drive client without blocking the event loop."""
+        return await asyncio.to_thread(self._drive)
 
     @property
     def csv_url(self) -> str:
@@ -1047,7 +1108,7 @@ class SheetManager:
         self.policy.ensure_writable("share")
         role = self.policy.resolve_share_role(role)
         await self._ensure_connected()
-        drive = self._drive()
+        drive = await self._drive_async()
         await execute(
             drive.permissions().create(
                 fileId=self.sheet_id, body={"type": "anyone", "role": role}, fields="id"
@@ -1069,7 +1130,7 @@ class SheetManager:
         await self._ensure_connected()
         try:
             await execute(
-                self._drive()
+                (await self._drive_async())
                 .permissions()
                 .delete(fileId=self.sheet_id, permissionId="anyoneWithLink"),
                 op="unshare",
@@ -1086,7 +1147,7 @@ class SheetManager:
         self.policy.ensure_destructive_ok("delete_sheet", confirm)
         await self._ensure_connected()
         sheet_id = self.sheet_id
-        drive_service = self._drive()
+        drive_service = await self._drive_async()
         try:
             await execute(
                 drive_service.files().delete(fileId=sheet_id, supportsAllDrives=True),
@@ -1106,7 +1167,13 @@ class SheetManager:
         await execute(
             self.connection.service.spreadsheets()
             .values()
-            .clear(spreadsheetId=sheet_id, range=f"{self.schema.name}!A2:Z"),
+            .clear(
+                spreadsheetId=sheet_id,
+                range=(
+                    f"{_quote_tab(self.schema.name)}!A2:"
+                    f"{_col_letter(max(0, len(self.schema.fields) - 1))}"
+                ),
+            ),
             op="clear",
         )
         logger.info("Cleared sheet contents: %s", sheet_id)

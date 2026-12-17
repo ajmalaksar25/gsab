@@ -17,7 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from ..core.connection import SheetConnection
 from ..core.policy import AccessPolicy
 from ..core.schema import Field, FieldType, Schema
-from ..core.sheet_manager import SheetManager
+from ..core.sheet_manager import SheetManager, _quote_tab
 from ..exceptions.custom_exceptions import ValidationError
 from ..utils.errors import execute
 
@@ -38,11 +38,16 @@ class _ServerState:
         conn = SheetConnection()
         await conn.connect()
         meta = await execute(
-            conn.service.spreadsheets().get(spreadsheetId=sheet_id), op="mcp_attach"
+            conn.service.spreadsheets().get(
+                spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)"
+            ),
+            op="mcp_attach",
         )
         tab = meta["sheets"][0]["properties"]["title"]
         res = await execute(
-            conn.service.spreadsheets().values().get(spreadsheetId=sheet_id, range=f"{tab}!A1:Z1"),
+            conn.service.spreadsheets()
+            .values()
+            .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab)}!1:1"),
             op="mcp_attach",
         )
         cols = (res.get("values") or [[]])[0]

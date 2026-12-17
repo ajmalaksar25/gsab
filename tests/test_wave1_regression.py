@@ -206,6 +206,7 @@ async def test_update_and_delete_reject_empty_filters():
     with pytest.raises(ValidationError):
         await db.delete({})
     assert conn.batched == []
+    assert conn.value_batches == []
 
 
 async def test_update_upsert_and_bulk_upsert_reject_unknown_fields():
@@ -218,7 +219,7 @@ async def test_update_upsert_and_bulk_upsert_reject_unknown_fields():
         await db.upsert({"id": 2, "bogus": 21})
     with pytest.raises(ValidationError):
         await db.bulk_upsert([{"id": 2, "bogus": 21}])
-    assert conn.batched == []
+    assert conn.value_batches == []
     assert conn.appended == []
 
 
@@ -232,7 +233,7 @@ async def test_update_validates_values_and_rejects_empty_required_fields():
         await db.update({"id": 1}, {"id": ""})
     with pytest.raises(ValidationError):
         await db.update({"id": 1}, {"id": None})
-    assert conn.batched == []
+    assert conn.value_batches == []
 
 
 async def test_update_enforces_unique_fields_against_other_rows():
@@ -244,10 +245,10 @@ async def test_update_enforces_unique_fields_against_other_rows():
     db, conn = _basic_db(grid)
     with pytest.raises(DuplicateKeyError):
         await db.update({"id": 2}, {"email": "a@x"})
-    assert conn.batched == []
+    assert conn.value_batches == []
 
     assert await db.update({"id": 2}, {"email": "b@x"}) == 1
-    assert len(conn.batched) == 1
+    assert len(conn.value_batches) == 1
 
 
 async def test_update_rejects_setting_one_unique_value_on_multiple_rows():
@@ -259,7 +260,7 @@ async def test_update_rejects_setting_one_unique_value_on_multiple_rows():
     db, conn = _basic_db(grid)
     with pytest.raises(DuplicateKeyError):
         await db.update({"age": {"$gte": 20}}, {"email": "same@x"})
-    assert conn.batched == []
+    assert conn.value_batches == []
 
 
 async def test_bulk_upsert_validates_update_fields():
@@ -268,7 +269,7 @@ async def test_bulk_upsert_validates_update_fields():
         await db.bulk_upsert([{"id": 1, "age": -1}])
     with pytest.raises(ValidationError):
         await db.bulk_upsert([{"id": 1, "age": "21"}])
-    assert conn.batched == []
+    assert conn.value_batches == []
 
 
 async def test_bulk_upsert_enforces_non_primary_unique_insert_conflicts():
@@ -299,11 +300,11 @@ async def test_bulk_upsert_enforces_non_primary_unique_update_conflicts():
     db, conn = _basic_db(grid)
     with pytest.raises(DuplicateKeyError):
         await db.bulk_upsert([{"id": 1, "email": "b@x"}])
-    assert conn.batched == []
+    assert conn.value_batches == []
 
     result = await db.bulk_upsert([{"id": 1, "email": "c@x"}])
     assert result == {"inserted": 0, "updated": 1}
-    assert len(conn.batched) == 1
+    assert len(conn.value_batches) == 1
 
 
 def test_policy_rejects_default_role_above_max_role():

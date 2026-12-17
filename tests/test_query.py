@@ -96,10 +96,3 @@ def test_encode_row_preserves_native_types():
     row = db._encode_row({"qty": 3, "price": 9.5, "active": True, "note": "=cmd"})
     assert row == [3, 9.5, True, "=cmd"]  # leading '=' stays inert text under RAW
     assert [type(v).__name__ for v in row] == ["int", "float", "bool", "str"]
-
-    # update() path maps each to the right userEnteredValue key
-    fields = {f.name: f for f in schema.fields}
-    assert db._user_entered(fields["qty"], 3) == {"numberValue": 3}
-    assert db._user_entered(fields["price"], 9.5) == {"numberValue": 9.5}
-    assert db._user_entered(fields["active"], True) == {"boolValue": True}
-    assert db._user_entered(fields["note"], "=cmd") == {"stringValue": "=cmd"}
