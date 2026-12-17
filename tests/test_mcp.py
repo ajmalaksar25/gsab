@@ -46,7 +46,6 @@ def test_read_only_policy_omits_write_tools():
 def test_attach_enforces_allowlist_before_network():
     from gsab import PolicyError
 
-    server.build_server(policy=AccessPolicy(allowed_sheets=["ALLOWED"]))
+    m = server.build_server(policy=AccessPolicy(allowed_sheets=["ALLOWED"]))
     with pytest.raises(PolicyError):
-        asyncio.run(server._attach("NOT_ALLOWED"))
-    server.build_server()  # restore the permissive default for other tests
+        asyncio.run(m._gsab_state.attach("NOT_ALLOWED"))

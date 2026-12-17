@@ -15,22 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.9", "3.12"]
+        include:
+          - python-version: "3.9"
+            extras: "dev,tui,pandas"
+          - python-version: "3.12"
+            extras: "dev,mcp,tui,pandas"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[${{ matrix.extras }}]"
       - name: Lint
         run: |
           ruff check .
           ruff format --check .
       - name: Unit tests (offline)
-        run: |
-          pytest tests/test_query.py tests/test_encryption.py tests/test_crud.py \
-            tests/test_errors.py tests/test_cli.py tests/test_client_config.py \
-            tests/test_auth.py tests/test_update_check.py -q
+        run: pytest -q
 
   publish:
     needs: test
@@ -43,8 +44,10 @@ jobs:
         with:
           python-version: "3.x"
       - name: Inject bundled OAuth client (non-confidential Desktop client)
+        env:
+          GSAB_OAUTH_CLIENT: ${{ secrets.GSAB_OAUTH_CLIENT }}
         # Strip a leading UTF-8 BOM if the secret has one — json.load chokes on it.
-        run: printf '%s' '${{ secrets.GSAB_OAUTH_CLIENT }}' | sed '1s/^\xEF\xBB\xBF//' > src/gsab/auth/client_secret.json
+        run: printf '%s' "$GSAB_OAUTH_CLIENT" | sed '1s/^\xEF\xBB\xBF//' > src/gsab/auth/client_secret.json
       - name: Build sdist + wheel
         run: pipx run build
       - name: Publish to PyPI

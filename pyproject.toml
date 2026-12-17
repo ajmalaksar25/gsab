@@ -23,7 +23,7 @@ dependencies = [
     "google-auth>=2.3.3",
     "google-auth-oauthlib>=0.5.0",
     "cryptography>=35.0.0",
-    "python-dotenv>=0.19.2",
+    "requests>=2.25.0",
     "typer>=0.12.0",
     "platformdirs>=3.0.0",
     "keyring>=24.0",
@@ -31,7 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # A FastAPI `server` extra is on the roadmap — it returns when it ships.
-mcp = ["mcp>=1.2.0"]
+mcp = ["mcp>=1.2.0,<2.0.0"]
 tui = ["textual>=0.86"]
 pandas = ["pandas>=2.0"]
 dev = [
@@ -58,6 +58,9 @@ path = "src/gsab/__init__.py"
 # sdist has to include it too — otherwise the client never reaches the wheel.
 artifacts = ["src/gsab/auth/client_secret.json"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["examples/realtime-demo/video/"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/gsab"]
 
@@ -70,8 +73,8 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 target-version = "py39"
-# Scaffolding templates & recipes are user-facing examples, not library code.
-extend-exclude = ["src/gsab/templates", "src/gsab/cookbook"]
+# Scaffolding templates, recipes & bundled skill examples are user-facing, not library code.
+extend-exclude = ["src/gsab/templates", "src/gsab/cookbook", "src/gsab/skills"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]

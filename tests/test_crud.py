@@ -23,13 +23,18 @@ class _Values:
     def __init__(self, conn):
         self.conn = conn
 
-    def get(self, *, spreadsheetId, range):
+    def get(self, *, spreadsheetId, range, **kwargs):
+        self.conn.get_kwargs.append(kwargs)
         # column-only range (e.g. "t!A:A") is the chart extent probe
         rows = self.conn.col_a if range.endswith("!A:A") else self.conn.grid
         return _Request({"values": rows})
 
     def append(self, *, spreadsheetId, range, valueInputOption, body):
         self.conn.appended.append(body["values"])
+        return _Request({})
+
+    def clear(self, *, spreadsheetId, range):
+        self.conn.cleared.append(range)
         return _Request({})
 
 
@@ -64,6 +69,8 @@ class FakeConnection:
         self.batch_reply = batch_reply or {}
         self.batched = []
         self.appended = []
+        self.cleared = []
+        self.get_kwargs = []
         self.credentials = None
         self.service = _Service(self)
         self.connected = connected
@@ -539,7 +546,7 @@ async def test_policy_created_sheet_is_allowlist_exempt():
         policy=AccessPolicy(allowed_sheets=["OTHER"]),
     )
     db.sheet_id = "NEW"
-    db._created_here = True  # as create_sheet() would set it
+    db._created_ids.add("NEW")  # as create_sheet() would set it
     assert len(await db.read()) == 1
 
 

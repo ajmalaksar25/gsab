@@ -55,6 +55,7 @@ from .exceptions import (
     AuthError,
     ConnectionError,
     DuplicateKeyError,
+    EncryptionError,
     GSABError,
     NotFoundError,
     PermissionDeniedError,
@@ -83,6 +84,7 @@ __all__ = [
     "QuotaExceededError",
     "ValidationError",
     "DuplicateKeyError",
+    "EncryptionError",
     "APIError",
     "PolicyError",
 ]

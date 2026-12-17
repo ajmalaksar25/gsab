@@ -1,20 +1,25 @@
 import asyncio
 import json
 import logging
+import os
 import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Union
 
 from googleapiclient.discovery import build
 
-from ..exceptions.custom_exceptions import DuplicateKeyError, NotFoundError, ValidationError
+from ..exceptions.custom_exceptions import (
+    DuplicateKeyError,
+    EncryptionError,
+    NotFoundError,
+    ValidationError,
+)
 from ..utils.encryption import Encryptor
 from ..utils.errors import execute
 from .connection import SheetConnection
 from .policy import AccessPolicy
 from .schema import FieldType, Schema
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 _OPERATORS = (
@@ -55,9 +60,14 @@ def _match_op(actual: Any, op: str, target: Any) -> bool:
         if op == "$nin":
             return actual not in target
         if op == "$contains":
-            return str(target) in str(actual)
+            return actual is not None and target is not None and str(target) in str(actual)
         if op == "$regex":
-            return re.search(target, str(actual)) is not None
+            if actual is None:
+                return False
+            try:
+                return re.search(target, str(actual)) is not None
+            except re.error as e:
+                raise ValidationError(f"Invalid $regex pattern {target!r}: {e}") from e
     except TypeError:
         return False
     raise ValidationError(f"Unknown filter operator: {op}. Use one of: {', '.join(_OPERATORS)}.")
@@ -104,14 +114,21 @@ class SheetManager:
         self.schema = schema
         self.sheet_id = None
         self.policy = policy or AccessPolicy()
-        self._created_here = False
+        self._created_ids: set[str] = set()
         self._field_map = {field.name: field for field in self.schema.fields}
 
         # Initialize encryptor only if we have encrypted fields
         has_encrypted_fields = any(field.encrypted for field in self.schema.fields)
-        self.encryptor = (
-            Encryptor(encryption_key) if has_encrypted_fields and encryption_key else None
-        )
+        if has_encrypted_fields:
+            key = encryption_key or os.environ.get("ENCRYPTION_KEY")
+            if not key:
+                raise EncryptionError(
+                    "This schema has encrypted fields but no encryption key was provided. "
+                    "Pass encryption_key=... or set ENCRYPTION_KEY; refusing to write plaintext."
+                )
+            self.encryptor = Encryptor(key)
+        else:
+            self.encryptor = None
 
     def _require_sheet(self) -> None:
         """Ensure a spreadsheet is bound (and policy-allowed) before an operation runs."""
@@ -120,7 +137,7 @@ class SheetManager:
                 "No spreadsheet bound. Call `await db.create_sheet(title)` first, "
                 "or set `db.sheet_id` to an existing spreadsheet id."
             )
-        if not self._created_here:
+        if self.sheet_id not in self._created_ids:
             self.policy.ensure_sheet_allowed(self.sheet_id)
 
     async def _ensure_connected(self) -> None:
@@ -152,7 +169,7 @@ class SheetManager:
             self.connection.service.spreadsheets().create(body=spreadsheet), op="create_sheet"
         )
         self.sheet_id = result["spreadsheetId"]
-        self._created_here = True
+        self._created_ids.add(self.sheet_id)
         logger.info("Created new sheet with ID: %s", self.sheet_id)
         self.policy.emit({"op": "create_sheet", "sheet_id": self.sheet_id, "title": title})
         return self.sheet_id
@@ -173,10 +190,12 @@ class SheetManager:
         if field.field_type == FieldType.JSON:
             # Store JSON as a serialized string (so it round-trips back to an object).
             value = json.dumps(value, default=str)
-        if field.encrypted and self.encryptor:
-            return self.encryptor.encrypt(value)
         if isinstance(value, (date, datetime)):
-            return value.isoformat()
+            value = value.isoformat()
+        if field.encrypted:
+            if self.encryptor is None:
+                raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
+            return self.encryptor.encrypt(value)
         return value
 
     def _encode_row(self, data: Dict[str, Any]) -> List[Any]:
@@ -185,6 +204,122 @@ class SheetManager:
         if errors:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
         return [self._cell(field, data.get(field.name)) for field in self.schema.fields]
+
+    def _ensure_known_fields(self, values: Dict[str, Any], action: str) -> None:
+        unknown = sorted(set(values) - set(self._field_map))
+        if unknown:
+            raise ValidationError(
+                f"Unknown field(s) in {action}: {', '.join(unknown)}. "
+                f"Fields: {', '.join(self._field_map)}."
+            )
+
+    def _validate_supplied_fields(
+        self, values: Dict[str, Any], *, reject_required_empty: bool = False
+    ) -> None:
+        errors = []
+        for name, value in values.items():
+            field = self._field_map[name]
+            if (
+                reject_required_empty
+                and value in (None, "")
+                and (field.required or field.primary_key)
+            ):
+                errors.append(f"Field {name} is required")
+                continue
+            errors.extend(self.schema.validate_value(name, value))
+        if errors:
+            raise ValidationError(f"Validation errors: {', '.join(errors)}")
+
+    def _check_update_unique(
+        self,
+        updates: Dict[str, Any],
+        matching_records: List[Dict[str, Any]],
+        all_records: List[Dict[str, Any]],
+    ) -> None:
+        for field in self.schema.unique_fields:
+            if field.name not in updates or updates[field.name] in (None, ""):
+                continue
+            if len(matching_records) > 1:
+                raise DuplicateKeyError(
+                    f"Cannot set unique field '{field.name}' on {len(matching_records)} rows "
+                    "to the same value. Narrow the filters or omit that field."
+                )
+            typed = self.schema._convert_value(updates[field.name], field.field_type)
+            row_index = matching_records[0]["_row_index"]
+            if any(
+                row["_row_index"] != row_index and row.get(field.name) == typed
+                for row in all_records
+            ):
+                raise DuplicateKeyError(
+                    f"Duplicate value for unique field '{field.name}': {typed!r} already exists."
+                )
+
+    def _check_upsert_unique(
+        self,
+        deduped: Dict[Any, Dict[str, Any]],
+        by_key: Dict[Any, List[Dict[str, Any]]],
+        key: str,
+    ) -> None:
+        unique_fields = [field for field in self.schema.unique_fields if field.name != key]
+        if not unique_fields:
+            return
+
+        existing = [row for rows in by_key.values() for row in rows]
+        updates_by_row = {
+            row["_row_index"]: record
+            for key_value, record in deduped.items()
+            for row in by_key.get(key_value, [])
+        }
+        assignments: Dict[str, List[tuple]] = {field.name: [] for field in unique_fields}
+        for key_value, record in deduped.items():
+            matches = by_key.get(key_value, [])
+            for field in unique_fields:
+                if field.name in record:
+                    raw = record[field.name]
+                    if raw is None and field.default is not None:
+                        raw = field.default
+                elif not matches and field.default is not None:
+                    raw = field.default
+                else:
+                    continue
+                if raw in (None, ""):
+                    continue
+                typed = self.schema._convert_value(raw, field.field_type)
+                if len(matches) > 1:
+                    raise DuplicateKeyError(
+                        f"Cannot set unique field '{field.name}' on {len(matches)} rows "
+                        "to the same value. Resolve the duplicate key rows first."
+                    )
+                assignments[field.name].append((typed, key_value, matches))
+
+        for field in unique_fields:
+            seen = set()
+            for typed, _, matches in assignments[field.name]:
+                if typed in seen:
+                    raise DuplicateKeyError(
+                        f"Duplicate value for unique field '{field.name}': {typed!r} "
+                        "appears more than once in this batch."
+                    )
+                seen.add(typed)
+                own_rows = {row["_row_index"] for row in matches}
+                for row in existing:
+                    if row["_row_index"] in own_rows:
+                        continue
+                    updating = updates_by_row.get(row["_row_index"])
+                    if updating and field.name in updating:
+                        final_raw = updating[field.name]
+                        if final_raw is None and field.default is not None:
+                            final_raw = field.default
+                    else:
+                        final_raw = row.get(field.name)
+                    if final_raw in (None, ""):
+                        continue
+                    final = self.schema._convert_value(final_raw, field.field_type)
+                    if final == typed:
+                        raise DuplicateKeyError(
+                            f"Duplicate value for unique field '{field.name}': {typed!r} "
+                            "already exists."
+                        )
 
     def _user_entered(self, field, value: Any) -> Dict[str, Any]:
         """Build a typed Sheets ``userEnteredValue`` for the update path."""
@@ -197,14 +332,22 @@ class SheetManager:
 
     def _decode_value(self, field, value: Any) -> Any:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
-        if field.encrypted and self.encryptor and value:
+        if value is None or value == "":
+            return None
+        if field.encrypted:
+            if self.encryptor is None:
+                raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
             try:
                 value = self.encryptor.decrypt(value)
+            except EncryptionError:
+                raise
             except Exception as e:
-                logger.warning("Failed to decrypt field %s: %s", field.name, e)
+                raise EncryptionError(f"Failed to decrypt field '{field.name}'.") from e
         try:
             return self.schema._convert_value(value, field.field_type)
-        except ValueError:
+        except ValidationError:
+            if field.field_type == FieldType.BOOLEAN:
+                raise
             return str(value)
 
     async def insert(self, data: Dict[str, Any]) -> None:
@@ -400,7 +543,12 @@ class SheetManager:
         result = await execute(
             self.connection.service.spreadsheets()
             .values()
-            .get(spreadsheetId=self.sheet_id, range=f"{self.schema.name}!A:Z"),
+            .get(
+                spreadsheetId=self.sheet_id,
+                range=f"{self.schema.name}!A:Z",
+                valueRenderOption="UNFORMATTED_VALUE",
+                dateTimeRenderOption="FORMATTED_STRING",
+            ),
             op="read",
         )
 
@@ -476,6 +624,12 @@ class SheetManager:
             for key, value in row.items():
                 field = self._field_map.get(key)
                 if field is not None and value is not None:
+                    if (
+                        field.field_type == FieldType.INTEGER
+                        and isinstance(value, float)
+                        and value.is_integer()
+                    ):
+                        value = int(value)
                     row[key] = self._decode_value(field, value)
         self.policy.emit({"op": "query", "sheet_id": self.sheet_id, "count": len(rows)})
         return rows
@@ -525,12 +679,21 @@ class SheetManager:
 
     async def update(self, filters: Dict[str, Any], updates: Dict[str, Any]) -> int:
         """Update records matching the filters. Returns the number of rows updated."""
+        if not filters:
+            raise ValidationError(
+                "update() requires a non-empty filters dict; refusing to update every row."
+            )
         self._require_sheet()
         self.policy.ensure_writable("update")
-        matching_records = await self._read_indexed(filters)
+        self._ensure_known_fields(filters, "update filters")
+        self._ensure_known_fields(updates, "update")
+        self._validate_supplied_fields(updates, reject_required_empty=True)
+        all_records = await self._read_indexed()
+        matching_records = [r for r in all_records if self._matches_filters(r, filters)]
         if not matching_records:
             logger.info("No rows found matching the filters")
             return 0
+        self._check_update_unique(updates, matching_records, all_records)
 
         sheet_id = await self._tab_id()
         # Write only the changed cells (not the whole row), so concurrent edits to different
@@ -603,6 +766,7 @@ class SheetManager:
         # Last-write-wins within the batch; key the dict by the typed key value.
         deduped: Dict[Any, Dict[str, Any]] = {}
         for record in records:
+            self._ensure_known_fields(record, "upsert")
             value = record.get(key)
             if value in (None, ""):
                 raise ValidationError(f"upsert requires a value for key field '{key}'.")
@@ -624,6 +788,7 @@ class SheetManager:
         for key_value, record in deduped.items():
             matches = by_key.get(key_value)
             if matches:
+                self._validate_supplied_fields(record, reject_required_empty=True)
                 if sheet_id is None:
                     sheet_id = await self._tab_id()
                 for existing_row in matches:
@@ -636,6 +801,7 @@ class SheetManager:
             else:
                 to_append.append(self._encode_row(record))
 
+        self._check_upsert_unique(deduped, by_key, key)
         if to_append:
             await self._append_rows(to_append)
         if update_requests:
@@ -664,9 +830,14 @@ class SheetManager:
         batch call so earlier indices stay valid. If the policy sets
         ``confirm_destructive``, pass ``confirm=True`` to proceed.
         """
+        if not filters:
+            raise ValidationError(
+                "delete() requires a non-empty filters dict; refusing to delete every row."
+            )
         self._require_sheet()
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
+        self._ensure_known_fields(filters, "delete filters")
         rows = await self._read_indexed(filters)
         if not rows:
             return 0
@@ -734,6 +905,7 @@ class SheetManager:
             The new chart's id.
         """
         self._require_sheet()
+        self.policy.ensure_writable("chart")
         kind = kind.upper()
         if kind not in _CHART_TYPES:
             raise ValidationError(
@@ -815,11 +987,15 @@ class SheetManager:
         )
         chart_id = result["replies"][0]["addChart"]["chart"]["chartId"]
         logger.info("Added %s chart %s", kind, chart_id)
+        self.policy.emit(
+            {"op": "chart", "sheet_id": self.sheet_id, "chart_id": chart_id, "kind": kind}
+        )
         return chart_id
 
     async def rename_sheet(self, new_title: str) -> None:
         """Rename the spreadsheet."""
         self._require_sheet()
+        self.policy.ensure_writable("rename_sheet")
         await self._ensure_connected()
         request = {
             "updateSpreadsheetProperties": {
@@ -834,6 +1010,7 @@ class SheetManager:
             op="rename",
         )
         logger.info("Renamed sheet to: %s", new_title)
+        self.policy.emit({"op": "rename_sheet", "sheet_id": self.sheet_id, "title": new_title})
 
     def _drive(self):
         """Build a Drive v3 client for ownership-level ops on sheets GSAB created."""
@@ -888,6 +1065,7 @@ class SheetManager:
     async def unshare(self) -> None:
         """Revoke the public "anyone with the link" access added by ``share()``."""
         self._require_sheet()
+        self.policy.ensure_writable("unshare")
         await self._ensure_connected()
         try:
             await execute(
@@ -899,20 +1077,24 @@ class SheetManager:
             logger.info("Revoked public access: %s", self.sheet_id)
         except NotFoundError:
             pass  # already not shared — nothing to revoke
+        self.policy.emit({"op": "unshare", "sheet_id": self.sheet_id})
 
-    async def delete_sheet(self) -> None:
+    async def delete_sheet(self, confirm: bool = False) -> None:
         """Delete the entire spreadsheet via the Drive API (falls back to clearing rows)."""
         self._require_sheet()
         self.policy.ensure_writable("delete_sheet")
+        self.policy.ensure_destructive_ok("delete_sheet", confirm)
         await self._ensure_connected()
+        sheet_id = self.sheet_id
         drive_service = self._drive()
         try:
             await execute(
-                drive_service.files().delete(fileId=self.sheet_id, supportsAllDrives=True),
+                drive_service.files().delete(fileId=sheet_id, supportsAllDrives=True),
                 op="delete_sheet",
             )
-            logger.info("Deleted spreadsheet: %s", self.sheet_id)
+            logger.info("Deleted spreadsheet: %s", sheet_id)
             self.sheet_id = None
+            self.policy.emit({"op": "delete_sheet", "sheet_id": sheet_id})
             return
         except Exception as drive_error:
             text = str(drive_error)
@@ -924,8 +1106,9 @@ class SheetManager:
         await execute(
             self.connection.service.spreadsheets()
             .values()
-            .clear(spreadsheetId=self.sheet_id, range=f"{self.schema.name}!A2:Z"),
+            .clear(spreadsheetId=sheet_id, range=f"{self.schema.name}!A2:Z"),
             op="clear",
         )
-        logger.info("Cleared sheet contents: %s", self.sheet_id)
+        logger.info("Cleared sheet contents: %s", sheet_id)
         self.sheet_id = None
+        self.policy.emit({"op": "delete_sheet", "sheet_id": sheet_id, "fallback": "clear"})

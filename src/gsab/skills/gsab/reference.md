@@ -8,7 +8,7 @@ Async unless noted. Import from `gsab`.
 - `Field(name, field_type, required=True, unique=False, primary_key=False, default=None, min_length=None, max_length=None, pattern=None, min_value=None, max_value=None, validation_rules=None, encrypted=False)`
   - `primary_key=True` implies `required` + `unique` and is the default `upsert()` key (max one per schema). `unique=True` is enforced on insert/upsert via read-check-write (`DuplicateKeyError`).
   - All constraints are enforced on every write: `min_value`/`max_value`, `min_length`/`max_length`, `pattern`, and custom `validation_rules`. A field with a `default` is optional.
-- `FieldType.{STRING, INTEGER, FLOAT, BOOLEAN, DATE, DATETIME, JSON}` — converted/validated on write, coerced back on read. `JSON` stores a `dict`/`list` and round-trips it as a structured object. (`ENCRYPTED` exists but is vestigial — use `encrypted=True` on any field instead.)
+- `FieldType.{STRING, INTEGER, FLOAT, BOOLEAN, DATE, DATETIME, JSON}` — converted/validated on write, coerced back on read. `JSON` stores a `dict`/`list` and round-trips it as a structured object. `ENCRYPTED` is a legacy string-encrypted type and implies `encrypted=True`; prefer `encrypted=True` on a typed field.
 - `ValidationRule(condition: Callable[[Any], bool], error_message: str)` — custom checks.
 
 ## Connection
@@ -31,8 +31,8 @@ Async unless noted. Import from `gsab`.
   - Filters: `{field: value}` (equality) or `{field: {op: value}}`.
   - Operators: `$eq $ne $gt $gte $lt $lte $in $nin $contains $regex`.
 - `watch(*, interval=2.0, filters=None, key=None, emit_initial=True)` — **async generator (Experimental)**. Polls + diffs, yields `{"added", "updated", "removed"}` change sets (keyed on the primary key); sees writes from any connection or the Google UI. Polling (~interval s), not push. Run ONE watcher per sheet and fan out to N viewers (SSE/WebSocket) — see `gsab cookbook show realtime_api`. `async for change in db.watch(): ...`
-- `await update(filters: dict, updates: dict) -> int` — rows changed. Writes only the changed cells, so concurrent edits to *different* fields of the same row don't clobber each other.
-- `await delete(filters: dict, *, confirm=False) -> int` — rows deleted (handles duplicate rows correctly). If the policy sets `confirm_destructive`, pass `confirm=True`.
+- `await update(filters: dict, updates: dict) -> int` — rows changed. `filters` must be non-empty. Writes only the changed cells, so concurrent edits to *different* fields of the same row don't clobber each other.
+- `await delete(filters: dict, *, confirm=False) -> int` — rows deleted (handles duplicate rows correctly). `filters` must be non-empty. If the policy sets `confirm_destructive`, pass `confirm=True`.
 - `await query(sql: str) -> list[dict]` — server-side Google Visualization query. Columns are letters; `column(name)` maps a field to its letter. Schema columns come back typed/decrypted; aggregates stay gviz-native.
 - `column(field_name: str) -> str` — e.g. `"A"`.
 - `await to_dataframe(filters=None)` / `await from_dataframe(df) -> int` — needs `gsab[pandas]`.
@@ -40,16 +40,16 @@ Async unless noted. Import from `gsab`.
 - `await rename_sheet(new_title) -> None`
 - `await share(*, role=None) -> str` — make the sheet public (anyone with the link), return its URL. `role` `"reader"`/`"commenter"`/`"writer"` (the Sheets UI term `"editor"` is an alias for `"writer"`); defaults to the policy's `default_share_role` ("reader") and is capped by its `max_share_role`. Works on the `drive.file` scope (GSAB owns sheets it creates); only for GSAB-created sheets.
 - `await unshare() -> None` — revoke public access. `csv_url` (property) — the CSV-export URL (public once shared).
-- `await delete_sheet() -> None`
+- `await delete_sheet(confirm=False) -> None`
 
 ## AccessPolicy — client-side guardrails
 
 `AccessPolicy(...)` — construct in Python and pass to `SheetManager(..., policy=...)`, or save/load as a small JSON profile to share one config across the library, the MCP server and the TUI. A guardrail layer for safety/control/visibility — **not** the security boundary (that stays the OAuth scope; a determined caller of the raw library can bypass it). Blocked actions raise `PolicyError`.
 
-- `read_only=False` — block every mutation (create/insert/update/upsert/delete/share).
+- `read_only=False` — block every mutation (create/insert/update/upsert/delete/share/chart/rename/unshare/delete_sheet).
 - `allowed_sheets=None` — id allowlist on top of the `drive.file` floor; `None` = any the credential can reach. A sheet GSAB *created* is always allowed. Enforced before any network call.
 - `allow_share=True`, `default_share_role="reader"`, `max_share_role="writer"` — whether `share()` is allowed at all, the role used when none is passed, and the highest role it may grant (set `max_share_role="reader"` to forbid public-edit).
-- `confirm_destructive=False` — require `confirm=True` on destructive ops (`delete`).
+- `confirm_destructive=False` — require `confirm=True` on destructive ops (`delete`, `delete_sheet`).
 - `on_activity=None` — callback fired with one event dict per op (`{"op", "sheet_id", ...}`) — the feed a TUI / MCP-UI renders. Never allowed to break an operation.
 - `policy.save(path)` / `AccessPolicy.load(path)` — JSON profile round-trip (the `on_activity` hook is not stored).
 
@@ -69,6 +69,7 @@ Async unless noted. Import from `gsab`.
 | `QuotaExceededError` | Rate-limited; GSAB retries 429/5xx with backoff. |
 | `ValidationError` | A record, filter, argument or query was rejected (also a `ValueError`). |
 | `DuplicateKeyError` | A write would duplicate a `unique`/`primary_key` value — use `upsert()`. |
+| `EncryptionError` | Encryption/decryption failed, or an encrypted schema has no key — pass `encryption_key=` or set `ENCRYPTION_KEY`. |
 | `PolicyError` | An `AccessPolicy` guardrail blocked the action (read-only, sheet not allowed, share-role cap, needs `confirm=True`). |
 | `APIError` | Unexpected Google Sheets API error. |
 
@@ -95,6 +96,6 @@ gsab tui [--policy PATH]                  # access-control TUI (needs `pip insta
 
 `gsab mcp` runs a Model Context Protocol server (stdio) so ANY MCP client (Claude Desktop/Code, Codex, Cursor, Zed, Cline, OpenCode, …) can use a sheet as a database. Tools: `create_sheet(title, columns, primary_key?)`, `columns`, `insert`, `read`, `update`, `delete`, `upsert`, `query`, `share`. Uses your existing GSAB auth. Configure the client to run command `gsab` with args `["mcp"]`.
 
-Access control: `gsab mcp --read-only` registers only the read/query tools; `gsab mcp --policy profile.json` binds an `AccessPolicy` (allowed sheets enforced before any network call, share-role cap, destructive-confirm). The `delete` tool is labeled destructive and returns an explicit "permanent, cannot be undone" warning. Embedding: `from gsab.mcp.server import build_server; build_server(read_only=..., policy=...)`.
+Access control: `gsab mcp --read-only` registers only the read/query tools; `gsab mcp --policy profile.json` binds an `AccessPolicy` (allowed sheets enforced before any network call, share-role cap, destructive-confirm). The `delete` tool is labeled destructive, takes `confirm` for policies that require it, and returns an explicit "permanent, cannot be undone" warning. Embedding: `from gsab.mcp.server import build_server; build_server(read_only=..., policy=...)`.
 
 Env vars: `GSAB_NO_KEYRING=1` (skip the OS keychain — fixes macOS re-prompts), `GSAB_NO_UPDATE_CHECK=1` (silence the update notice), `GSAB_SERVICE_ACCOUNT` (headless auth).

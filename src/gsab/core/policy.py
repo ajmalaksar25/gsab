@@ -43,7 +43,8 @@ class AccessPolicy:
     """Guardrails for a ``SheetManager`` (and the MCP / TUI surfaces over it).
 
     Args:
-        read_only: block every mutation (create, insert, update, upsert, delete, share).
+        read_only: block every mutation (create, insert, update, upsert, delete, share,
+            chart, rename_sheet, unshare, delete_sheet).
         allowed_sheets: spreadsheet ids the policy permits operating on. ``None`` means
             "any the credential can reach" (the OAuth scope is the real floor); a list
             narrows further. A sheet created through this manager is always permitted.
@@ -52,7 +53,7 @@ class AccessPolicy:
         max_share_role: the highest role ``share()`` may grant (cap). Set to ``"reader"``
             to forbid public-edit; ``"writer"`` (default) allows it.
         confirm_destructive: require an explicit ``confirm=True`` for destructive ops
-            (``delete``) instead of running them straight away.
+            (``delete``, ``delete_sheet``) instead of running them straight away.
         on_activity: optional callback invoked with an event dict after each operation
             (the feed the TUI / MCP-UI render). Never allowed to break an operation.
     """
@@ -71,6 +72,19 @@ class AccessPolicy:
         # sees the canonical reader/commenter/writer. A bad role fails loudly here.
         self.default_share_role = _norm_role(self.default_share_role)
         self.max_share_role = _norm_role(self.max_share_role)
+        if _ROLE_RANK[self.default_share_role] > _ROLE_RANK[self.max_share_role]:
+            raise ValidationError(
+                f"default_share_role '{self.default_share_role}' exceeds max_share_role "
+                f"'{self.max_share_role}'."
+            )
+        if self.allowed_sheets is not None and (
+            isinstance(self.allowed_sheets, str)
+            or not isinstance(self.allowed_sheets, list)
+            or not all(isinstance(sheet_id, str) for sheet_id in self.allowed_sheets)
+        ):
+            raise ValidationError(
+                "allowed_sheets must be None or a list of spreadsheet id strings."
+            )
 
     # --- checks (raise PolicyError when an action is blocked) ----------------
 

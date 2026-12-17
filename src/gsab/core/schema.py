@@ -5,6 +5,8 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from ..exceptions.custom_exceptions import ValidationError
+
 
 class FieldType(Enum):
     """Column data types.
@@ -12,7 +14,8 @@ class FieldType(Enum):
     Values are converted and validated on every write and coerced back on read:
     ``INTEGER`` -> int, ``FLOAT`` -> float, ``BOOLEAN`` -> bool, ``DATE`` /
     ``DATETIME`` -> date/datetime, ``JSON`` -> parsed object, ``STRING`` -> str.
-    A field with ``encrypted=True`` is sealed (Fernet) before it reaches the sheet.
+    ``ENCRYPTED`` is a legacy string type that implies ``encrypted=True``. A field
+    with ``encrypted=True`` is sealed (Fernet) before it reaches the sheet.
     """
 
     STRING = "string"
@@ -76,7 +79,9 @@ class Field:
             # A primary key is required and unique by definition.
             self.required = True
             self.unique = True
-        self.validation_rules = self.validation_rules or []
+        if self.field_type == FieldType.ENCRYPTED:
+            self.encrypted = True
+        self.validation_rules = list(self.validation_rules or [])
         self._add_default_validations()
 
     def _add_default_validations(self):
@@ -100,7 +105,7 @@ class Field:
         if self.pattern is not None:
             self.validation_rules.append(
                 ValidationRule(
-                    lambda x: bool(re.match(self.pattern, str(x))),
+                    lambda x: bool(re.fullmatch(self.pattern, str(x))),
                     f"Value must match pattern: {self.pattern}",
                 )
             )
@@ -177,7 +182,10 @@ class Schema:
 
         ft = field.field_type
         # Type checks: a bool is not a number, a number is not a bool, etc.
-        if ft in (FieldType.INTEGER, FieldType.FLOAT):
+        if ft == FieldType.INTEGER:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return [f"Invalid value for type {ft}: {value}"]
+        elif ft == FieldType.FLOAT:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 return [f"Invalid value for type {ft}: {value}"]
         elif ft == FieldType.BOOLEAN:
@@ -207,30 +215,53 @@ class Schema:
         """Convert and validate value type."""
         try:
             if field_type == FieldType.INTEGER:
-                return int(value)
+                if isinstance(value, bool):
+                    raise ValueError("booleans are not integers")
+                if isinstance(value, int):
+                    return value
+                if isinstance(value, float):
+                    raise ValueError("floats are not integers")
+                if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+                    return int(value.strip())
+                raise ValueError("invalid integer")
             elif field_type == FieldType.FLOAT:
+                if isinstance(value, bool):
+                    raise ValueError("booleans are not floats")
                 return float(value)
             elif field_type == FieldType.BOOLEAN:
-                return bool(value)
-            elif field_type == FieldType.DATE:
-                if isinstance(value, str):
-                    return datetime.strptime(value, "%Y-%m-%d").date()
-                elif isinstance(value, date):
+                if isinstance(value, bool):
                     return value
+                if isinstance(value, str):
+                    normalized = value.strip().lower()
+                    if normalized in {"true", "1", "yes"}:
+                        return True
+                    if normalized in {"false", "0", "no"}:
+                        return False
+                raise ValidationError(f"Invalid value for type {field_type}: {value}")
+            elif field_type == FieldType.DATE:
+                if isinstance(value, datetime):
+                    raise ValueError("datetime is not a date")
+                if isinstance(value, date):
+                    return value
+                if isinstance(value, str):
+                    return date.fromisoformat(value)
                 raise ValueError("Invalid date format")
             elif field_type == FieldType.DATETIME:
-                if isinstance(value, str):
-                    return datetime.fromisoformat(value)
-                elif isinstance(value, datetime):
+                if isinstance(value, datetime):
                     return value
+                if isinstance(value, str):
+                    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+                    return datetime.fromisoformat(text)
                 raise ValueError("Invalid datetime format")
             elif field_type == FieldType.JSON:
                 # Decode a stored JSON string back to an object; pass objects through.
                 return json.loads(value) if isinstance(value, str) else value
             else:
                 return str(value)
+        except ValidationError:
+            raise
         except Exception as e:
-            raise ValueError(f"Invalid value for type {field_type}: {value}") from e
+            raise ValidationError(f"Invalid value for type {field_type}: {value}") from e
 
     def validate(self, data: Dict[str, Any]) -> List[str]:
         """Validate a record against the schema (types + every field constraint).
