@@ -439,7 +439,8 @@ def test_wave1_ci_workflows_run_full_suite_and_publish_secret_is_env_scoped():
     publish_yml = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     for workflow in (tests_yml, publish_yml):
         assert "pytest -q" in workflow
-        assert 'extras: "dev,tui,pandas"' in workflow
+        assert 'python-version: "3.10"' in workflow
+        assert 'python-version: "3.12"' in workflow
         assert 'extras: "dev,mcp,tui,pandas"' in workflow
     assert "GSAB_OAUTH_CLIENT: ${{ secrets.GSAB_OAUTH_CLIENT }}" in publish_yml
     assert "'${{ secrets.GSAB_OAUTH_CLIENT }}'" not in publish_yml
