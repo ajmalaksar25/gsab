@@ -6,6 +6,11 @@ on:
   pull_request:
   schedule:
     - cron: "17 5 * * 1" # Mondays: catches a new dependency release breaking us
+  workflow_dispatch:
+
+concurrency: # a new push stops the checks of the one before it
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -13,29 +18,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS runners can take 25 minutes to start: weekly and by hand, never on a pull request
+        os: ${{ fromJSON(contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        python-version: ["3.12"]
+        extras: ["dev,mcp,tui,pandas"]
         include:
           - os: ubuntu-latest
             python-version: "3.10"
             extras: "dev,mcp,tui,pandas"
           - os: ubuntu-latest
-            python-version: "3.12"
-            extras: "dev,mcp,tui,pandas"
-          - os: ubuntu-latest
             python-version: "3.13"
             extras: "dev,mcp,tui,pandas"
-          - os: macos-latest
-            python-version: "3.12"
-            extras: "dev,mcp,tui,pandas"
-          - os: windows-latest
-            python-version: "3.12"
-            extras: "dev,mcp,tui,pandas"
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
       - name: Install
-        run: pip install -e ".[${{ matrix.extras }}]"
+        run: uv pip install -e ".[${{ matrix.extras }}]"
       - name: Lint
         run: |
           ruff check .
@@ -49,18 +55,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runners can take 25 minutes to start: weekly and by hand, never on a pull request
+        os: ${{ fromJSON(contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
       - name: Build and install the wheel
         run: |
-          pip wheel --no-deps -w dist .
-          pip install "$(ls dist/*.whl)[mcp]"
+          uv build --wheel -o dist .
+          uv pip install "$(ls dist/*.whl)[mcp]"
       - name: Start `gsab mcp` over stdio
         run: python tests/hosts.py "$(python -c 'import shutil; print(shutil.which("gsab"))')" mcp
