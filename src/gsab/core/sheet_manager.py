@@ -929,6 +929,10 @@ class SheetManager:
             }
             for start, end in reversed(ranges)
         ]
+        if not filters:
+            # Google refuses to delete every unfrozen row, so leave a blank one.
+            spare = {"sheetId": sheet_id, "dimension": "ROWS", "length": 1}
+            requests.insert(0, {"appendDimension": spare})
         await self._batch_update(requests, op="delete", idempotent=False)
         self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(indices)})
         return len(indices)

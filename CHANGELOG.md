@@ -5,6 +5,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-26
+
+`$or` filters, `delete_all()` / `update_all()`, an in-memory connection for tests, and fixes for writes that changed, lost or doubled the wrong rows.
+
 ### Added
 - **`MemoryConnection`**: use it in place of `SheetConnection` to test an app with no Google account or network. Same API, filters and types; `query()` / `select().run()` need Google and raise `ValidationError`.
 - **`insert()` returns the stored row**, as `read()` would give it (defaults and converted types filled in), with no extra API call. It returned `None` before. `bulk_insert()` still returns the count; `bulk_insert(records, returning=True)` returns the rows in input order.
