@@ -127,10 +127,30 @@ def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
         return target  # e.g. 1.5 or "abc" against an integer column: equals nothing
 
 
+def _or_branches(cond: Any) -> Sequence[dict[str, Any]]:
+    """The filters listed under ``$or``."""
+    if not isinstance(cond, (list, tuple)) or not all(isinstance(item, dict) for item in cond):
+        raise ValidationError(f"$or expects a list of filter dicts, got {cond!r}.")
+    return cond
+
+
+def filter_fields(filters: dict[str, Any]) -> Iterable[str]:
+    """Every field a filter names, including those inside ``$or``."""
+    for name, cond in filters.items():
+        if name == "$or":
+            for branch in _or_branches(cond):
+                yield from filter_fields(branch)
+        else:
+            yield name
+
+
 def typed_filters(schema: Schema, filters: dict[str, Any] | None) -> dict[str, Any]:
     """Convert filter values to their column's type, so "1" and 1 find the same row."""
     typed = {}
     for name, cond in (filters or {}).items():
+        if name == "$or":
+            typed[name] = [typed_filters(schema, branch) for branch in _or_branches(cond)]
+            continue
         field = schema.get_field(name)
         if field is None:
             typed[name] = cond
@@ -142,10 +162,13 @@ def typed_filters(schema: Schema, filters: dict[str, Any] | None) -> dict[str, A
 
 
 def matches_filters(record: dict[str, Any], filters: dict[str, Any]) -> bool:
-    """Check whether a record matches all filters (equality or operator dicts)."""
+    """Check whether a record matches all filters (equality, operator dicts or ``$or``)."""
     for field, cond in filters.items():
         actual = record.get(field)
-        if isinstance(cond, dict):
+        if field == "$or":
+            if not any(matches_filters(record, branch) for branch in cond):
+                return False
+        elif isinstance(cond, dict):
             if not all(_match_op(actual, op, target) for op, target in cond.items()):
                 return False
         elif actual != cond:

@@ -26,12 +26,23 @@ gsab doctor --live        # prove it works end to end
 
 Then define a schema and read/write your sheet. **Full usage, examples and the API → [the documentation](https://gsab.ajmalaksar.com/docs).** `gsab import data.csv` loads a CSV, and `gsab cookbook list` shows ready recipes.
 
+## Testing your app
+
+`MemoryConnection` keeps sheets in memory, so your tests need no Google account or network. It runs the same validation, filters and type conversion; only `query()` / `select().run()` are not available, because Google runs those.
+
+```python
+db = SheetManager(MemoryConnection(), schema)  # instead of SheetConnection()
+await db.create_sheet("test")
+await db.insert({"id": 1, "plan": "pro"})
+assert await db.count({"plan": "pro"}) == 1
+```
+
 ## Features
 
 - **Friction-free auth** — `gsab auth login` opens a browser and uses the minimal `drive.file` scope. No Cloud project, no JSON keys. DIY modes cover existing sheets, your own OAuth client, gcloud, and service accounts.
 - **Schemas, keys & validation** — typed fields, validation rules, and enforced `primary_key` / `unique` columns checked on every write.
 - **Field encryption** — flag a field `encrypted=True` and it's sealed before it reaches the sheet.
-- **Async CRUD + upsert** — `insert / read / update / delete` plus `upsert()` for idempotent insert-or-update on a primary key, with rich filters (`$gt / $in / $contains / $regex` and more). Columns are matched by header name, so people can reorder them in the sheet.
+- **Async CRUD + upsert** — `insert / read / update / delete` (`insert` returns the stored row) plus `upsert()` for idempotent insert-or-update on a primary key, with rich filters (`$gt / $in / $contains / $regex / $or` and more). Columns are matched by header name, so people can reorder them in the sheet.
 - **Server-side queries** — `query()` runs the Google Visualization query language (filter, sort, aggregate) on Google's side, not in Python. Values come back type-correct.
 - **Reactive `watch()`** *(Experimental)* — an async generator that polls + diffs and emits `{added, updated, removed}`, seeing writes from any connection or the Google UI — drive a live, auto-updating UI. Polling (~1–2s), not push; one poller fans out to many viewers (see `examples/realtime-demo/`).
 - **pandas bridge** — `to_dataframe()` / `from_dataframe()` and `bulk_insert()` for the whole analytics ecosystem.

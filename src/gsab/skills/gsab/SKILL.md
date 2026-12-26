@@ -47,6 +47,7 @@ async def main():
 
     rows = await db.read({"plan": "pro"})              # Python-side filter
     rows = await db.read({"price": {"$gte": 5}})       # operators: $eq $ne $gt $gte $lt $lte $in $nin $contains $regex
+    rows = await db.read({"$or": [{"plan": "pro"}, {"price": {"$gte": 5}}]})  # any of them
 
     hits = await db.query("SELECT A, D WHERE D = 'team' ORDER BY A DESC")  # server-side (gviz); columns by letter
     await db.update({"id": 1}, {"plan": "team"})       # returns rows changed

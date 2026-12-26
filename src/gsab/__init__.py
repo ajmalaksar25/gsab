@@ -4,6 +4,7 @@ __version__ = "0.11.0"
 
 from .auth import login, logout, resolve_credentials, status
 from .core.connection import SheetConnection
+from .core.memory import MemoryConnection
 from .core.policy import AccessPolicy
 from .core.query import QueryBuilder
 from .core.schema import Field, FieldType, Schema, ValidationRule
@@ -24,6 +25,7 @@ from .exceptions import (
 
 __all__ = [
     "SheetConnection",
+    "MemoryConnection",
     "Schema",
     "Field",
     "FieldType",

@@ -21,6 +21,8 @@ Async unless noted. Import from `gsab`.
   - `is_connected() -> bool`
   - Credential resolution order: explicit service account → cached `gsab auth login` token → gcloud ADC → (interactive browser).
 
+**Tests:** `MemoryConnection()` in place of `SheetConnection()` keeps sheets in memory (no account or network; call `create_sheet` first). Same validation, filters and types; `query()` / `select().run()` raise `ValidationError`.
+
 ## SheetManager(connection, schema, encryption_key=None, *, policy=None, sheet_id=None)
 
 `policy` is an `AccessPolicy` (see below) enforced on every operation — read-only, sheet allowlist, share-role cap, destructive-confirm, and an activity feed. Defaults to a permissive policy. Pass `sheet_id` to attach to an existing spreadsheet in one line *(Beta)*. A manager is also an async context manager: `async with SheetManager(...) as db:` connects on entry and closes cached transport resources on exit (it never deletes sheet data).
@@ -29,15 +31,16 @@ Async unless noted. Import from `gsab`.
 - `await create_tab() -> int` *(Beta)* — add this schema's tab to an already-bound spreadsheet, write its header row, and return the tab's numeric `sheetId`.
 - `await ensure_tab() -> int` *(Beta)* — return the tab id, creating the tab only when missing.
 - `await SheetManager.from_sheet(connection, sheet_id, *, tab=None, policy=None, encryption_key=None)` *(Beta)* — attach to an existing spreadsheet. `tab` is a title or zero-based index (default tab 0); the live header row becomes an all-optional STRING schema.
-- `await insert(data: dict) -> None`
+- `await insert(data: dict) -> dict` — returns the stored row as `read()` would give it (defaults and types filled in), without an extra API call.
 - Every write puts each value under the live header with that field's name, so people can reorder or add columns in Google Sheets. An empty first row gets the schema's header; a schema field with no header is added as a new column at the right end.
-- `await bulk_insert(records: list[dict]) -> int` — many rows in one append; returns count. Rejects a duplicate `unique`/`primary_key` value with `DuplicateKeyError`.
+- `await bulk_insert(records: list[dict], *, returning=False) -> int | list[dict]` — many rows in one append; returns the count, or with `returning=True` the stored rows in input order. Rejects a duplicate `unique`/`primary_key` value with `DuplicateKeyError`.
 - `await upsert(data: dict, *, key=None) -> "inserted" | "updated"` — insert, or update the row whose key matches (default key = the schema's primary key). Omitted fields keep their current value.
 - `await bulk_upsert(records: list[dict], *, key=None) -> {"inserted": int, "updated": int}` — batch insert-or-update; last entry wins per key. One append + one batched update. Read-check-write (no conditional write), so concurrent inserts of the same new key can race.
 - `await read(filters: dict | None = None, *, limit=None, offset=0, sort=None, fields=None) -> list[dict]` — dicts keyed by field name, schema-typed.
   - Filters: `{field: value}` (equality) or `{field: {op: value}}`. Values are converted to the column's type, so `"1"` and `1` find the same INTEGER row and `"2026-01-01"` works on a DATE; a value that can't be converted (`1.5` or `"abc"` on an INTEGER) equals nothing. A text column ordered against a number (`{"$gt": 9}`) compares numerically.
   - Rows a person has cleared are skipped, not returned as empty records.
   - Operators: `$eq $ne $gt $gte $lt $lte $in $nin $contains $regex`.
+  - `$or`: `{"$or": [f1, f2], "status": "open"}` is (f1 or f2) and status is open. Each entry is a full filter and may nest `$or`; `{"$or": []}` matches no rows. Same in `count`, `update`, `delete` and the MCP tools. `select().where()` has no OR across fields.
   - `limit`/`offset` are non-negative (`limit=0` returns `[]`). `sort` is `"age"` ascending, `"-age"` descending, or a sequence of those keys (None values sort last). `fields` projects only those keys. Unknown sort/projection fields raise `ValidationError`. *(Pagination/sort/projection are Beta.)*
 - `await get(key_value, *, key=None) -> dict | None` *(Beta)* — one row by primary key (or explicit key field).
 - `await find_one(filters) -> dict | None`; `await count(filters=None) -> int` *(Beta)*.

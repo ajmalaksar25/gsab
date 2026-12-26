@@ -3,18 +3,11 @@ import os
 
 from googleapiclient.errors import HttpError
 
+from gsab.core.memory import Request
 from gsab.core.schema import Field, FieldType, Schema
 from gsab.core.sheet_manager import SheetManager
 
 os.environ.setdefault("GSAB_NO_UPDATE_CHECK", "1")
-
-
-class Request:
-    def __init__(self, result):
-        self._result = result
-
-    def execute(self):
-        return self._result
 
 
 class Values:

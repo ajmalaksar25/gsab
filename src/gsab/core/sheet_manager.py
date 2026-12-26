@@ -4,7 +4,7 @@ import inspect
 import logging
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +31,7 @@ from ._rows import (
     decode_cell,
     decode_grid_records,
     encode_cell,
+    filter_fields,
     infer_header_names,
     locate_columns,
     matches_filters,
@@ -401,7 +402,7 @@ class SheetManager:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
         return [self._cell(field, data.get(field.name)) for field in self.schema.fields]
 
-    def _ensure_known_fields(self, values: dict[str, Any], action: str) -> None:
+    def _ensure_known_fields(self, values: Iterable[str], action: str) -> None:
         unknown = sorted(set(values) - set(self._field_map))
         if unknown:
             raise ValidationError(
@@ -439,30 +440,47 @@ class SheetManager:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
         return decode_cell(self.schema, self.encryptor, field, value)
 
-    async def insert(self, data: dict[str, Any]) -> None:
-        """Insert a single record."""
-        await self.bulk_insert([data])
+    async def insert(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Insert a single record. Returns the stored row, as read() would give it."""
+        return (await self.bulk_insert([data], returning=True))[0]
 
-    async def bulk_insert(self, records: list[dict[str, Any]]) -> int:
-        """Insert many records in a single append call. Returns the number inserted."""
+    async def bulk_insert(
+        self, records: list[dict[str, Any]], *, returning: bool = False
+    ) -> int | list[dict[str, Any]]:
+        """Insert many records in a single append call.
+
+        Returns the number inserted, or with ``returning=True`` the stored rows in input
+        order, as read() would give them.
+        """
         self._require_sheet()
         self.policy.ensure_writable("insert")
         await self._ensure_connected()
         materialized = [self.schema.apply_defaults(r) for r in records]
         rows = [self._encode_row(r) for r in materialized]
         if not rows:
-            return 0
+            return [] if returning else 0
         await self._check_unique(materialized)
         if not self.schema.unique_fields:
             await self._refresh_headers()
-        await self._append_rows(rows)
+        columns = await self._append_rows(rows)
         logger.info("Inserted %d row(s)", len(rows))
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
-        return len(rows)
+        if not returning:
+            return len(rows)
+        return [self._stored_record(row, columns) for row in rows]
 
-    async def _append_rows(self, rows: list[list[Any]]) -> None:
+    def _stored_record(self, row: list[Any], columns: dict[str, int]) -> dict[str, Any]:
+        """Decode written cells (schema field order) into a record in the sheet's column order."""
+        cells = dict(zip(self._field_map, row, strict=True))
+        return {
+            name: self._decode_value(self._field_map[name], cells[name])
+            for name in sorted(columns, key=columns.get)
+        }
+
+    async def _append_rows(self, rows: list[list[Any]]) -> dict[str, int]:
         """Append encoded rows (schema field order), each cell under its live header."""
-        columns = list((await self._write_columns()).values())
+        located = await self._write_columns()
+        columns = list(located.values())
         lines = []
         for row in rows:
             line: list[Any] = [None] * (max(columns) + 1)  # None leaves other columns untouched
@@ -479,6 +497,7 @@ class SheetManager:
             op="insert",
             idempotent=False,
         )
+        return located
 
     async def _check_unique(self, records: list[dict[str, Any]]) -> None:
         """Reject a batch that would duplicate any `unique`/`primary_key` field."""
@@ -543,7 +562,12 @@ class SheetManager:
         sort: str | Sequence[str] | None = None,
         fields: str | Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Read records matching the filters, as dicts keyed by field name."""
+        """Read records matching the filters, as dicts keyed by field name.
+
+        Filters are ANDed: ``{"field": value}`` or ``{"field": {"$gt": value}}``. ``"$or"``
+        takes a list of filters, at least one of which must match (an empty list matches
+        nothing). update(), delete() and count() take the same filters.
+        """
         if limit is not None:
             self._validate_count(limit, "limit")
         self._validate_count(offset, "offset")
@@ -743,7 +767,7 @@ class SheetManager:
             )
         self._require_sheet()
         self.policy.ensure_writable("update")
-        self._ensure_known_fields(filters, "update filters")
+        self._ensure_known_fields(filter_fields(filters), "update filters")
         self._ensure_known_fields(updates, "update")
         self._validate_supplied_fields(updates, reject_required_empty=True)
         all_records = await self._read_indexed()
@@ -860,7 +884,7 @@ class SheetManager:
         self._require_sheet()
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
-        self._ensure_known_fields(filters, "delete filters")
+        self._ensure_known_fields(filter_fields(filters), "delete filters")
         rows = await self._read_indexed(filters)
         if not rows:
             return 0
@@ -951,7 +975,10 @@ class SheetManager:
         """Return the cached Drive v3 client for ownership-level ops on sheets GSAB created."""
         with self._drive_lock:
             if self._drive_service is None:
-                self._drive_service = build("drive", "v3", credentials=self.connection.credentials)
+                # MemoryConnection brings its own.
+                self._drive_service = getattr(self.connection, "drive_service", None) or build(
+                    "drive", "v3", credentials=self.connection.credentials
+                )
             return self._drive_service
 
     async def _drive_async(self):
