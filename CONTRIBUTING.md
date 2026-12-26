@@ -44,12 +44,13 @@ cd gsheets_db
 ```bash
 python -m venv venv
 source venv/bin/activate  # On Windows use: venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 ```
 
 3. Run tests
 ```bash
 pytest tests/
+python tests/hosts.py "$(command -v gsab)" mcp   # start the MCP server the way different apps do
 ```
 
 ## Styleguides

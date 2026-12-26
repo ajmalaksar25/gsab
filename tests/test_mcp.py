@@ -2,7 +2,7 @@ import pytest
 
 from gsab import AccessPolicy, Field, FieldType, Schema
 from gsab.exceptions import PolicyError
-from tests.conftest import Request
+from tests.conftest import FakeConnection, GvizResponse, GvizSession, Request
 
 
 class FakeMCPManager:
@@ -15,9 +15,13 @@ class FakeMCPManager:
             ],
         )
         self._created_ids = set()
+        self._headers = ["id", "value"]
         self.delete_calls = []
         self.update_calls = []
         self.upsert_calls = []
+
+    async def _refresh_headers(self):
+        return None
 
     async def delete(self, filters, *, confirm=False):
         self.delete_calls.append((filters, confirm))
@@ -133,6 +137,9 @@ async def test_attach_reads_full_header_with_fields_mask_and_quoted_tab(monkeypa
             self.service = Service()
             self.credentials = object()
 
+        def is_connected(self):
+            return True
+
         async def connect(self):
             return None
 
@@ -175,3 +182,43 @@ async def test_attach_enforces_allowlist_before_network():
     built = server.build_server(policy=AccessPolicy(allowed_sheets=["ALLOWED"]))
     with pytest.raises(PolicyError):
         await built._gsab_state.attach("NOT_ALLOWED")
+
+
+def attached(monkeypatch, grid):
+    server = server_module()
+    conn = FakeConnection(grid)
+    monkeypatch.setattr(server, "SheetConnection", lambda: conn)
+    return server.build_server(), conn
+
+
+async def test_filters_use_the_same_text_form_as_stored_rows(monkeypatch):
+    built, conn = attached(monkeypatch, [["id", "age"], ["1", "9"], ["2", "31"], ["3", "x"]])
+    read = tool(built, "read", "read")
+    assert [row["id"] for row in await read("S", {"id": 1})] == ["1"]
+    assert [row["id"] for row in await read("S", {"age": {"$gt": 9.5}})] == ["2"]
+    assert await tool(built, "write", "update")("S", {"id": 2}, {"age": 40.0}) == "updated 1 row(s)"
+    assert conn.value_batches[0]["data"] == [{"range": "'t'!B3", "values": [["40"]]}]
+    await tool(built, "write", "delete")("S", {"id": {"$nin": [1, 2]}})
+    ranges = [r["deleteDimension"]["range"]["startIndex"] for r in conn.batched[0]["requests"]]
+    assert ranges == [3]
+
+
+async def test_columns_moved_or_renamed_while_running_are_followed(monkeypatch):
+    built, conn = attached(monkeypatch, [["id", "name"], ["1", "Ann"]])
+    assert await tool(built, "read", "columns")("S") == ["id", "name"]
+    conn.grid = [["full name", "id"], ["Ann", "1"]]
+    assert await tool(built, "read", "columns")("S") == ["full name", "id"]
+    await tool(built, "write", "insert")("S", {"id": 2, "full name": "Bob"})
+    assert conn.appended == [[["Bob", "2"]]]
+    assert conn.updated == []
+
+
+async def test_query_returns_numbers_and_dates_in_text_columns_as_read_does(monkeypatch):
+    built, conn = attached(monkeypatch, [["age", "due"]])
+    payload = (
+        '{"table":{"cols":[{"label":"age"},{"label":"due"}],"rows":'
+        '[{"c":[{"v":30.0},{"v":"Date(2026,0,15)"}]}]}}'
+    )
+    conn.authorized_session = lambda: GvizSession([GvizResponse(200, payload)])
+    rows = await tool(built, "read", "query")("S", "SELECT *")
+    assert rows == [{"age": "30", "due": "2026-01-15"}]

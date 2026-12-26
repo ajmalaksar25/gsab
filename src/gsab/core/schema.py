@@ -373,6 +373,11 @@ def _pydantic_field(
     )
 
 
+def _convert_string(value: Any) -> str:
+    # Sheets has one number type; gviz sends 30 as 30.0, which reads as "30" everywhere else.
+    return str(int(value) if isinstance(value, float) and value.is_integer() else value)
+
+
 def _convert_integer(value: Any) -> int:
     if isinstance(value, bool):
         raise ValueError("booleans are not integers")
@@ -435,6 +440,7 @@ def _convert_json(value: Any) -> Any:
 
 
 _CONVERTERS = {
+    FieldType.STRING: _convert_string,
     FieldType.INTEGER: _convert_integer,
     FieldType.FLOAT: _convert_float,
     FieldType.BOOLEAN: _convert_boolean,

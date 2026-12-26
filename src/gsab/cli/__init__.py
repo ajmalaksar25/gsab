@@ -478,19 +478,17 @@ def import_csv(
     from ..core.schema import Field, FieldType, Schema
 
     df = pd.read_csv(src)
-    dtype_map = {
-        "int64": FieldType.INTEGER,
-        "int32": FieldType.INTEGER,
-        "float64": FieldType.FLOAT,
-        "float32": FieldType.FLOAT,
-        "bool": FieldType.BOOLEAN,
+    types = {
+        "integer": FieldType.INTEGER,
+        "floating": FieldType.FLOAT,
         "boolean": FieldType.BOOLEAN,
+        "datetime64": FieldType.DATETIME,
     }
     fields = []
     for col in df.columns:
-        dt = str(df[col].dtype).lower()
-        ftype = FieldType.DATETIME if "datetime" in dt else dtype_map.get(dt, FieldType.STRING)
-        fields.append(Field(str(col), ftype, required=False))
+        # Looks at the values, not the dtype: true/false with blanks has dtype object.
+        inferred = pd.api.types.infer_dtype(df[col], skipna=True)
+        fields.append(Field(str(col), types.get(inferred, FieldType.STRING), required=False))
     tab = re.sub(r"[^A-Za-z0-9_]+", "_", src.stem) or "data"
     schema = Schema(tab, fields)
 
@@ -502,10 +500,7 @@ def import_csv(
     async def run() -> tuple:
         db = SheetManager(SheetConnection(), schema)
         sid = await db.create_sheet(title or src.stem)
-        # astype(object) first keeps pandas from coercing None back to NaN/NaT in float
-        # and nullable dtypes (Int64, Float64, boolean, string); blanks become empty cells.
-        clean = df.astype(object).where(pd.notnull(df), None)
-        return sid, await db.from_dataframe(clean)
+        return sid, await db.from_dataframe(df)
 
     try:
         sid, n = asyncio.run(run())

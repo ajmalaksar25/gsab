@@ -1,8 +1,10 @@
 """Internal row encoding, filtering, sorting and uniqueness helpers."""
 
+import itertools
 import json
+import operator
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import cmp_to_key
@@ -48,6 +50,13 @@ def _quote_tab(tab: str) -> str:
     return "'" + tab.replace("'", "''") + "'"
 
 
+def locate_columns(names: Iterable[str], headers: Sequence[Any]) -> dict[str, int]:
+    """Map each field to its live column; fields with no header go after the last one."""
+    live = {header: index for index, header in enumerate(headers)}
+    end = itertools.count(len(headers))
+    return {name: live[name] if name in live else next(end) for name in names}
+
+
 def _regex_match(actual: Any, target: Any) -> bool:
     if actual is None:
         return False
@@ -57,13 +66,27 @@ def _regex_match(actual: Any, target: Any) -> bool:
         raise ValidationError(f"Invalid $regex pattern {target!r}: {e}") from e
 
 
+def _ordered(compare: Callable[[Any, Any], bool]) -> Callable[[Any, Any], bool]:
+    """Order values, comparing text with a number numerically ("9" is less than 10)."""
+
+    def check(actual: Any, target: Any) -> bool:
+        if isinstance(actual, str) and isinstance(target, (int, float)):
+            try:
+                actual = float(actual)
+            except ValueError:
+                return False
+        return compare(actual, target)
+
+    return check
+
+
 _OPERATOR_CHECKS: dict[str, Callable[[Any, Any], bool]] = {
     "$eq": lambda actual, target: actual == target,
     "$ne": lambda actual, target: actual != target,
-    "$gt": lambda actual, target: actual is not None and actual > target,
-    "$gte": lambda actual, target: actual is not None and actual >= target,
-    "$lt": lambda actual, target: actual is not None and actual < target,
-    "$lte": lambda actual, target: actual is not None and actual <= target,
+    "$gt": _ordered(operator.gt),
+    "$gte": _ordered(operator.ge),
+    "$lt": _ordered(operator.lt),
+    "$lte": _ordered(operator.le),
     "$in": lambda actual, target: actual in target,
     "$nin": lambda actual, target: actual not in target,
     "$contains": lambda actual, target: (
@@ -84,6 +107,38 @@ def _match_op(actual: Any, op: str, target: Any) -> bool:
         return check(actual, target)
     except TypeError:
         return False
+
+
+def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
+    if op in ("$in", "$nin"):
+        if isinstance(target, (list, tuple, set, frozenset)):
+            return [_typed_operand(schema, field, "$eq", item) for item in target]
+        return target
+    is_order = op in ("$gt", "$gte", "$lt", "$lte")
+    if (
+        target is None
+        or op in ("$contains", "$regex")
+        or (is_order and field.field_type == FieldType.STRING and isinstance(target, (int, float)))
+    ):
+        return target
+    try:
+        return schema._convert_value(target, field.field_type)
+    except ValidationError:
+        return target  # e.g. 1.5 or "abc" against an integer column: equals nothing
+
+
+def typed_filters(schema: Schema, filters: dict[str, Any] | None) -> dict[str, Any]:
+    """Convert filter values to their column's type, so "1" and 1 find the same row."""
+    typed = {}
+    for name, cond in (filters or {}).items():
+        field = schema.get_field(name)
+        if field is None:
+            typed[name] = cond
+        elif isinstance(cond, dict):
+            typed[name] = {op: _typed_operand(schema, field, op, v) for op, v in cond.items()}
+        else:
+            typed[name] = _typed_operand(schema, field, "$eq", cond)
+    return typed
 
 
 def matches_filters(record: dict[str, Any], filters: dict[str, Any]) -> bool:
@@ -144,11 +199,13 @@ def decode_grid_records(
     filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Decode grid rows and attach the 0-based sheet row index used by writes."""
-    if not values or len(values) <= 1:
+    if not values or not values[0]:
         return []
     headers = values[0]
     records = []
     for row_index, row in enumerate(values[1:], start=1):
+        if all(cell in (None, "") for cell in row):
+            continue  # a cleared row is not a record
         row_data = row + [""] * (len(headers) - len(row))
         record = {}
         for header, value in zip(headers, row_data, strict=False):
@@ -290,19 +347,20 @@ def sort_records(records: list[dict[str, Any]], keys: list[tuple[str, bool]]) ->
 
 def update_field_cells(
     schema: Schema,
+    columns: Mapping[str, int],
     row_index: int,
     changes: dict[str, Any],
     encode: Callable[[Field, Any], Any],
 ) -> list[dict[str, Any]]:
     """Build one batchUpdate data item per changed field of a row."""
     data = []
-    row_number = row_index + 1
-    for col_index, field in enumerate(schema.fields):
+    for field in schema.fields:
         if field.name not in changes:
             continue
+        cell = f"{_col_letter(columns[field.name])}{row_index + 1}"
         data.append(
             {
-                "range": f"{_quote_tab(schema.name)}!{_col_letter(col_index)}{row_number}",
+                "range": f"{_quote_tab(schema.name)}!{cell}",
                 "values": [[encode(field, changes[field.name])]],
             }
         )

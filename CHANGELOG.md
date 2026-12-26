@@ -3,6 +3,23 @@
 All notable changes to GSAB are documented here. This project follows [Semantic Versioning](https://semver.org).
 Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatically.
 
+## [Unreleased]
+
+### Fixed
+- **Writes land under the right header.** `insert`, `update`, `upsert`, `chart` and `select()` used the schema's column order while reads used the sheet's header, so a column moved in Google Sheets got another field's values. They now use the live header. An empty first row gets the schema's header first; a schema field with no header is added as a new column at the right end. The MCP server re-reads the header on every call instead of once.
+- **Filters convert values to the column's type.** `{"id": "1"}` on an INTEGER column, or `{"id": 1}` over MCP (where columns are text), matched nothing, so `delete({"id": {"$nin": [1, 2]}})` deleted the rows it was meant to keep. A text column ordered against a number now compares numerically.
+- **An insert is never sent twice.** `httplib2` resent a write by itself when the connection closed without a reply. That now raises `ConnectionError`, which says to check the sheet before trying again.
+- **`select().where()` works with apostrophes and backslashes.** gviz has no escape sequences; text is now quoted with `'` or `"`. Text containing both raises `ValidationError` before the call instead of a syntax error from Google.
+- **Text columns from `query()` match `read()`**: `30`, not `30.0`, and `2026-01-15`, not `Date(2026,0,15)`.
+- **`from_dataframe()` writes missing values as empty cells**, not the text `NaT` or an invalid `NaN`.
+- **Cleared rows are not records**: `read()`, `count()`, `update()` and `delete()` skip them.
+- **`query()` raises `AuthError` / `ConnectionError`** when the token refresh fails, as `read()` does.
+- **`gsab import` accepts a true/false column with blanks.**
+
+### Changed
+- An `insert` on a schema without a `unique` field, each MCP tool call and each `select().run()` now make one extra read, of the header row.
+- CI runs on Linux, macOS and Windows and weekly, and starts the built wheel's `gsab mcp` the way different apps do (`tests/hosts.py`).
+
 ## [0.11.0] — 2026-12-18
 
 Correctness hardening, true non-blocking async, API efficiency, multi-tab support, and a typed query builder.

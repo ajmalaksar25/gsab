@@ -1,5 +1,7 @@
 import asyncio
 import http.client
+import json
+import socket
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -196,3 +198,37 @@ async def test_execute_maps_refresh_error_to_auth_without_retry():
     with pytest.raises(AuthError):
         await errors_module.execute(req, retries=3)
     assert req.calls == 1
+
+
+async def test_write_is_sent_once_when_the_connection_closes_without_a_reply():
+    from google.oauth2.credentials import Credentials
+    from google_auth_httplib2 import AuthorizedHttp
+    from googleapiclient.http import HttpRequest, build_http
+
+    received = []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def serve():
+            while True:
+                try:
+                    client, _ = listener.accept()
+                except OSError:
+                    return
+                with client:
+                    received.append(client.recv(65536).split(b" ")[0])
+
+        threading.Thread(target=serve, daemon=True).start()
+        credentials = Credentials("token", expiry=datetime(2099, 1, 1))
+        request = HttpRequest(
+            AuthorizedHttp(credentials, http=build_http()),
+            lambda response, content: json.loads(content),
+            f"http://127.0.0.1:{listener.getsockname()[1]}/append",
+            method="POST",
+            body="{}",
+        )
+        with pytest.raises(GSABConnectionError, match="check the sheet before trying again"):
+            await errors_module.execute(request, idempotent=False)
+        assert received == [b"POST"]
+        with pytest.raises(GSABConnectionError):
+            await errors_module.execute(request, retries=1, base_delay=0)
+        assert received == [b"POST"] * 3

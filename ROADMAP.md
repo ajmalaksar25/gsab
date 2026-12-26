@@ -75,6 +75,9 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
   the write, so duplicates from a single client are rejected — but two clients inserting the
   same new key concurrently can both succeed (no conditional write). `upsert()` closes the
   single-client idempotency gap; for strict cross-client uniqueness, serialize the writes.
+- **Columns are matched by header, live**: every write reads row 1 first and puts each value
+  under its own header, so columns can be reordered or added in Google Sheets. (A column moved
+  between that read and the write is the same race as a moved row, below.)
 - **Physical row indices can move under a writer**: `update()` and `delete()` capture the
   row positions they read, then write those positions. If another client inserts rows above
   or runs a concurrent `delete()` before the write lands, the target's physical row index
@@ -96,7 +99,7 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
   encryption and common Pydantic constraints) without making pydantic a dependency.
 - **Ergonomic reads + a safe parameterized query builder** *(Beta)* — `read()` gains
   `limit`/`offset`/`sort`/`fields`; `get()`, `find_one()` and `count()` cover common lookups;
-  `select()` builds injection-safe gviz queries with escaped literals.
+  `select()` builds injection-safe gviz queries with quoted literals.
 - **Pipe-friendly CLI** *(Beta)* — `gsab auth status --json` and `gsab doctor --json` emit
   machine-readable JSON for `jq` and scripts. Broader JSON input/stdin import remains planned.
 - **PEP 561 typing** *(Beta)* — the wheel ships `py.typed` and the new public APIs carry

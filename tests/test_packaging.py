@@ -21,9 +21,9 @@ def test_importing_sheet_manager_does_not_configure_root_logging():
 
 def test_build_artifacts_include_py_typed_and_exclude_demo_videos(tmp_path):
     pytest.importorskip("hatchling")
-    hatchling = Path(sys.executable).with_name("hatchling")
     result = subprocess.run(
-        [str(hatchling), "build", "-t", "sdist", "-t", "wheel", "-d", str(tmp_path)],
+        [sys.executable, "-m", "hatchling", "build"]
+        + ["-t", "sdist", "-t", "wheel", "-d", str(tmp_path)],
         cwd=ROOT,
         capture_output=True,
         text=True,

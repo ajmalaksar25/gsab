@@ -1,5 +1,6 @@
 """GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
+from copy import copy
 from dataclasses import replace
 from typing import Any
 
@@ -7,8 +8,8 @@ from mcp.server.fastmcp import FastMCP
 
 from ..core.connection import SheetConnection
 from ..core.policy import AccessPolicy
-from ..core.schema import Field, FieldType, Schema
-from ..core.sheet_manager import SheetManager, _quote_tab
+from ..core.schema import Field, FieldType, Schema, _convert_string
+from ..core.sheet_manager import SheetManager
 from ..exceptions.custom_exceptions import ValidationError
 from ..utils.errors import execute
 
@@ -19,13 +20,29 @@ class _ServerState:
         self.managers: dict[str, SheetManager] = {}
 
     async def attach(self, sheet_id: str) -> SheetManager:
-        """Bind a SheetManager to an existing sheet, inferring text columns from its header."""
+        """Bind a SheetManager to a sheet; its text columns follow the live header."""
         manager = self.managers.get(sheet_id)
-        if manager is not None:
-            if sheet_id not in getattr(manager, "_created_ids", set()):
-                self.policy.ensure_sheet_allowed(sheet_id)
-            return manager
-        self.policy.ensure_sheet_allowed(sheet_id)
+        if manager is None or sheet_id not in manager._created_ids:
+            self.policy.ensure_sheet_allowed(sheet_id)
+        if manager is None:
+            manager = await self._bind(sheet_id)
+        await manager._refresh_headers()
+        known = manager.schema
+        names = list(dict.fromkeys(manager._headers))
+        if names and names != [field.name for field in known.fields]:
+            # Someone changed the columns. A copy, so calls in progress keep their schema.
+            manager = copy(manager)
+            fields = [
+                known.get_field(name) or Field(name, FieldType.STRING, required=False)
+                for name in names
+            ]
+            manager.schema = Schema(known.name, fields)
+        elif not names and not known.fields:
+            raise ValidationError(f"Sheet {sheet_id} has no header row to infer columns from.")
+        self.managers[sheet_id] = manager
+        return manager
+
+    async def _bind(self, sheet_id: str) -> SheetManager:
         conn = SheetConnection()
         await conn.connect()
         meta = await execute(
@@ -35,20 +52,7 @@ class _ServerState:
             op="mcp_attach",
         )
         tab = meta["sheets"][0]["properties"]["title"]
-        res = await execute(
-            conn.service.spreadsheets()
-            .values()
-            .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab)}!1:1"),
-            op="mcp_attach",
-        )
-        cols = (res.get("values") or [[]])[0]
-        if not cols:
-            raise ValidationError(f"Sheet {sheet_id} has no header row to infer columns from.")
-        schema = Schema(tab, [Field(c, FieldType.STRING, required=False) for c in cols])
-        db = SheetManager(conn, schema, policy=self.policy)
-        db.sheet_id = sheet_id
-        self.managers[sheet_id] = db
-        return db
+        return SheetManager(conn, Schema(tab, []), policy=self.policy, sheet_id=sheet_id)
 
 
 def _url(sheet_id: str) -> str:
@@ -56,7 +60,7 @@ def _url(sheet_id: str) -> str:
 
 
 def _stringify_row(row: dict[str, Any]) -> dict[str, str]:
-    return {k: ("" if v is None else str(v)) for k, v in row.items()}
+    return {k: ("" if v is None else _convert_string(v)) for k, v in row.items()}
 
 
 def _make_tools(state: _ServerState) -> dict[str, tuple]:

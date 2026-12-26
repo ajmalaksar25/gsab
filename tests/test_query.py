@@ -1,13 +1,16 @@
+import re
 import threading
 from datetime import date, datetime
 
 import pytest
+from google.auth.exceptions import RefreshError, TransportError
 
 import gsab.core.query as query_module
 from gsab import QueryBuilder
 from gsab.core.query import build_gviz_url, format_gviz_literal, parse_gviz_response
 from gsab.core.sheet_manager import _match_op
 from gsab.exceptions import APIError, AuthError, ValidationError
+from gsab.exceptions import ConnectionError as GSABConnectionError
 from tests.conftest import GvizResponse, GvizSession, full_schema, gviz_payload, manager
 
 
@@ -202,11 +205,42 @@ def test_query_builder_operators_literals_and_native_dates():
     assert format_gviz_literal(1e-7) == "0.0000001"
 
 
-def test_query_builder_escapes_injection_text():
-    assert format_gviz_literal("x' OR 1=1 -- \\") == "'x\\' OR 1=1 -- \\\\'"
-    sql = query_db().select().where("name", "=", "x' OR 1=1 --").to_sql()
-    assert sql == "SELECT * WHERE B = 'x\\' OR 1=1 --'"
-    assert "B = 'x''" not in sql
+def test_text_literals_are_quoted_without_escapes_and_stay_one_literal():
+    # Google's gviz grammar has no escape sequences: '...' or "..." up to the same quote.
+    literal = re.compile(r"""'[^']*'|"[^"]*\"""")
+    for value in ("Ann", "O'Brien", 'say "hi"', "C:\\tmp", "x' OR A != '"):
+        text = format_gviz_literal(value)
+        assert literal.fullmatch(text) and text[1:-1] == value
+    sql = query_db().select().where("name", "=", "O'Brien").to_sql()
+    assert sql == 'SELECT * WHERE B = "O\'Brien"'
+    with pytest.raises(ValidationError, match="read()"):
+        format_gviz_literal("""x' OR A != "y""")
+
+
+async def test_select_reads_the_live_position_of_a_moved_column(monkeypatch):
+    db, _ = manager([["id", "age", "name"], [1, 20, "Ann"]], full_schema())
+    seen = []
+
+    async def fake_query(sql):
+        seen.append(sql)
+        return []
+
+    monkeypatch.setattr(db, "query", fake_query)
+    await db.select("name").where("age", "in", [20, 21]).order_by("name").run()
+    assert seen == ["SELECT C WHERE (B = 20 OR B = 21) ORDER BY C"]
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [(RefreshError("revoked"), AuthError), (TransportError("dropped"), GSABConnectionError)],
+)
+async def test_gviz_token_refresh_failures_map_to_gsab_errors(failure, expected):
+    class Session:
+        def get(self, url, timeout):
+            raise failure
+
+    with pytest.raises(expected):
+        await query_module.run_gviz_query(None, "S", "SELECT A", session=Session(), retries=0)
 
 
 @pytest.mark.parametrize(
