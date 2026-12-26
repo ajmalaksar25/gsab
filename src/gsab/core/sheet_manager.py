@@ -32,6 +32,7 @@ from ._rows import (
     decode_grid_records,
     encode_cell,
     filter_fields,
+    has_condition,
     infer_header_names,
     locate_columns,
     matches_filters,
@@ -759,12 +760,16 @@ class SheetManager:
         if data:
             await self._batch_values(data, op=op)
 
+    def _require_condition(self, filters: dict[str, Any] | None, op: str) -> None:
+        if not filters or not has_condition(filters):
+            raise ValidationError(
+                f"{op}() needs a filter with a condition; this one would {op} every row. "
+                'Leave out blank conditions, or use {"<key>": {"$ne": None}} to mean every row.'
+            )
+
     async def update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
         """Update records matching the filters. Returns the number of rows updated."""
-        if not filters:
-            raise ValidationError(
-                "update() requires a non-empty filters dict; refusing to update every row."
-            )
+        self._require_condition(filters, "update")
         self._require_sheet()
         self.policy.ensure_writable("update")
         self._ensure_known_fields(filter_fields(filters), "update filters")
@@ -877,10 +882,7 @@ class SheetManager:
 
     async def delete(self, filters: dict[str, Any], *, confirm: bool = False) -> int:
         """Delete rows matching the filters. Returns the number of rows deleted."""
-        if not filters:
-            raise ValidationError(
-                "delete() requires a non-empty filters dict; refusing to delete every row."
-            )
+        self._require_condition(filters, "delete")
         self._require_sheet()
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)

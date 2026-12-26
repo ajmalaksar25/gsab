@@ -117,6 +117,35 @@ async def test_writes_reject_an_unknown_field_inside_or(filters):
     assert conn.batched == [] and conn.value_batches == []
 
 
+@pytest.mark.parametrize(
+    "filters",
+    [
+        None,
+        {},
+        {"$or": [{}]},
+        {"$or": [{"id": 1}, {}]},  # one blank condition makes the whole $or match every row
+        {"$or": [{"$or": [{}]}]},
+        {"id": {}},
+        {"$or": [{"id": 1}, {"id": {}}]},
+    ],
+)
+async def test_writes_need_a_condition(filters):
+    db, conn = database()
+    with pytest.raises(ValidationError, match="would delete every row"):
+        await db.delete(filters)
+    with pytest.raises(ValidationError, match="would update every row"):
+        await db.update(filters, {"status": "x"})
+    assert conn.batched == [] and conn.value_batches == []
+    assert len(await db.read(filters)) == len(await db.read())  # reading is unchanged
+
+
+async def test_a_blank_branch_beside_a_condition_and_every_row_on_purpose():
+    db, _ = database()
+    assert await db.update({"$or": [{}], "id": 1}, {"status": "x"}) == 1
+    assert await db.update({"$or": []}, {"status": "x"}) == 0
+    assert await db.update({"id": {"$ne": None}}, {"status": "x"}) == len(await db.read())
+
+
 @pytest.mark.parametrize("filters", BAD)
 async def test_malformed_or_is_an_error_and_writes_nothing(filters):
     db, conn = database()

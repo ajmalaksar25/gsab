@@ -22,6 +22,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - **`gsab import` accepts a true/false column with blanks.**
 
 ### Changed
+- **`update()` and `delete()` refuse any filter with no condition in it**, not only `{}`: `{"$or": [{"id": 1}, {}]}` and `{"id": {}}` match every row too. Use `{"id": {"$ne": None}}` to mean every row. `read()` and `count()` are unchanged.
 - An `insert` on a schema without a `unique` field, each MCP tool call and each `select().run()` now make one extra read, of the header row.
 - CI runs on Linux, macOS and Windows and weekly, and starts the built wheel's `gsab mcp` the way different apps do (`tests/hosts.py`).
 
