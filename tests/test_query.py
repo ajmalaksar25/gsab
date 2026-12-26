@@ -2,12 +2,14 @@ import threading
 from datetime import date, datetime
 
 import pytest
+from google.auth.exceptions import RefreshError, TransportError
 
 import gsab.core.query as query_module
 from gsab import QueryBuilder
 from gsab.core.query import build_gviz_url, format_gviz_literal, parse_gviz_response
 from gsab.core.sheet_manager import _match_op
 from gsab.exceptions import APIError, AuthError, ValidationError
+from gsab.exceptions import ConnectionError as GSABConnectionError
 from tests.conftest import GvizResponse, GvizSession, full_schema, gviz_payload, manager
 
 
@@ -127,6 +129,19 @@ async def test_gviz_retries_rate_limit_403_and_maps_html_pages(monkeypatch):
     outage = GvizSession([GvizResponse(200, "<html><body>temporary outage</body></html>")])
     with pytest.raises(APIError):
         await query_module.run_gviz_query(object(), "SHEET", "SELECT A", session=outage, retries=0)
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [(RefreshError("revoked"), AuthError), (TransportError("dropped"), GSABConnectionError)],
+)
+async def test_gviz_token_refresh_failures_map_to_gsab_errors(failure, expected):
+    class Session:
+        def get(self, url, timeout):
+            raise failure
+
+    with pytest.raises(expected):
+        await query_module.run_gviz_query(None, "S", "SELECT A", session=Session(), retries=0)
 
 
 def query_db():

@@ -265,19 +265,22 @@ async def run_gviz_query(
     session: Any = None,
 ) -> list[dict[str, Any]]:
     """Execute a gviz query against a spreadsheet tab and return row dicts."""
+    from google.auth.exceptions import RefreshError, TransportError
     from google.auth.transport.requests import AuthorizedSession
     from requests.exceptions import ChunkedEncodingError, Timeout
     from requests.exceptions import ConnectionError as ReqConnError
 
     from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
-    from ..utils.errors import RETRYABLE_STATUSES, error_for_status
+    from ..utils.errors import RETRYABLE_STATUSES, error_for_status, refresh_error
 
     url = build_gviz_url(spreadsheet_id, sql, sheet=sheet)
     session = session or AuthorizedSession(credentials)
-    transient = (ReqConnError, Timeout, ChunkedEncodingError)
+    transient = (ReqConnError, Timeout, ChunkedEncodingError, TransportError)
     for attempt in range(retries + 1):
         try:
             resp = await asyncio.to_thread(session.get, url, timeout=timeout)
+        except RefreshError as e:
+            raise refresh_error(e) from e
         except transient as e:
             if attempt < retries:
                 await asyncio.sleep(base_delay * 2**attempt + random.uniform(0, base_delay))

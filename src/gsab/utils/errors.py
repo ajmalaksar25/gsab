@@ -17,7 +17,6 @@ from google.auth.credentials import Credentials as GoogleCredentials
 from google.auth.exceptions import RefreshError, TransportError
 from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.errors import HttpError
-from googleapiclient.http import build_http
 
 from ..exceptions.custom_exceptions import (
     APIError,
@@ -86,6 +85,13 @@ def error_for_status(status: int, detail: str) -> GSABError:
     if status == 400:
         return ValidationError(f"Google rejected the request ({detail}).")
     return APIError(f"Google Sheets API error {status or '?'}: {detail}")
+
+
+def refresh_error(error: RefreshError) -> AuthError:
+    """Map a failed token refresh to the sign-in-again error."""
+    return AuthError(
+        f"Google session expired or was revoked ({error}). Run `gsab auth login` to sign in again."
+    )
 
 
 def _status(error: HttpError) -> int:
@@ -183,12 +189,34 @@ async def _backoff(
     await asyncio.sleep(delay)
 
 
+class _NoReplayHttp(httplib2.Http):
+    """httplib2 resends any request, even a POST, when the link closes without a reply.
+
+    Report that as a dropped connection instead, so only `execute` decides what to retry.
+    """
+
+    def _conn_request(self, conn, *args):
+        read = conn.getresponse
+
+        def getresponse():
+            try:
+                return read()
+            except http.client.BadStatusLine as e:
+                raise ConnectionResetError(f"connection closed without a reply ({e})") from e
+
+        conn.getresponse = getresponse
+        try:
+            return super()._conn_request(conn, *args)
+        finally:
+            conn.getresponse = read
+
+
 def _execute_blocking(request):
     """Run one blocking googleapiclient request with a thread-safe HTTP transport."""
     request_http = getattr(request, "http", None)
     credentials = getattr(request_http, "credentials", None)
     if isinstance(credentials, GoogleCredentials):
-        return request.execute(http=AuthorizedHttp(credentials, http=build_http()))
+        return request.execute(http=AuthorizedHttp(credentials, http=_NoReplayHttp(timeout=60)))
     if isinstance(request_http, httplib2.Http):
         with _EXECUTE_THREAD_LOCK:
             return request.execute()
@@ -216,14 +244,14 @@ async def execute(
                 continue
             raise to_gsab_error(e) from e
         except RefreshError as e:
-            raise AuthError(
-                f"Google session expired or was revoked ({e}). "
-                "Run `gsab auth login` to sign in again."
-            ) from e
+            raise refresh_error(e) from e
         except _RETRYABLE_NETWORK as e:
             if idempotent and attempt < retries:
                 await _backoff(op, type(e).__name__, attempt, retries, base_delay)
                 continue
-            raise GSABConnectionError(
-                f"Network error during {op} ({e}). Check your connection and try again."
-            ) from e
+            advice = (
+                "Check your connection and try again."
+                if idempotent
+                else "Google may have applied it already: check the sheet before trying again."
+            )
+            raise GSABConnectionError(f"Network error during {op} ({e}). {advice}") from e
