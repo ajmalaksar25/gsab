@@ -975,7 +975,10 @@ class SheetManager:
         """Return the cached Drive v3 client for ownership-level ops on sheets GSAB created."""
         with self._drive_lock:
             if self._drive_service is None:
-                self._drive_service = build("drive", "v3", credentials=self.connection.credentials)
+                # MemoryConnection brings its own.
+                self._drive_service = getattr(self.connection, "drive_service", None) or build(
+                    "drive", "v3", credentials=self.connection.credentials
+                )
             return self._drive_service
 
     async def _drive_async(self):

@@ -26,6 +26,17 @@ gsab doctor --live        # prove it works end to end
 
 Then define a schema and read/write your sheet. **Full usage, examples and the API → [the documentation](https://gsab.ajmalaksar.com/docs).** `gsab import data.csv` loads a CSV, and `gsab cookbook list` shows ready recipes.
 
+## Testing your app
+
+`MemoryConnection` keeps sheets in memory, so your tests need no Google account or network. It runs the same validation, filters and type conversion; only `query()` / `select().run()` are not available, because Google runs those.
+
+```python
+db = SheetManager(MemoryConnection(), schema)  # instead of SheetConnection()
+await db.create_sheet("test")
+await db.insert({"id": 1, "plan": "pro"})
+assert await db.count({"plan": "pro"}) == 1
+```
+
 ## Features
 
 - **Friction-free auth** — `gsab auth login` opens a browser and uses the minimal `drive.file` scope. No Cloud project, no JSON keys. DIY modes cover existing sheets, your own OAuth client, gcloud, and service accounts.

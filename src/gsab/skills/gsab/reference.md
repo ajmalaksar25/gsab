@@ -21,6 +21,8 @@ Async unless noted. Import from `gsab`.
   - `is_connected() -> bool`
   - Credential resolution order: explicit service account → cached `gsab auth login` token → gcloud ADC → (interactive browser).
 
+**Tests:** `MemoryConnection()` in place of `SheetConnection()` keeps sheets in memory (no account or network; call `create_sheet` first). Same validation, filters and types; `query()` / `select().run()` raise `ValidationError`.
+
 ## SheetManager(connection, schema, encryption_key=None, *, policy=None, sheet_id=None)
 
 `policy` is an `AccessPolicy` (see below) enforced on every operation — read-only, sheet allowlist, share-role cap, destructive-confirm, and an activity feed. Defaults to a permissive policy. Pass `sheet_id` to attach to an existing spreadsheet in one line *(Beta)*. A manager is also an async context manager: `async with SheetManager(...) as db:` connects on entry and closes cached transport resources on exit (it never deletes sheet data).
