@@ -5,8 +5,8 @@ from datetime import date
 import pytest
 from cryptography.fernet import Fernet
 
-from gsab import Field, FieldType, Schema, SheetManager
-from gsab.exceptions import ValidationError
+from gsab import AccessPolicy, Field, FieldType, Schema, SheetManager
+from gsab.exceptions import PolicyError, ValidationError
 from gsab.mcp.server import build_server
 from tests.conftest import FakeConnection
 
@@ -63,11 +63,12 @@ def database():
 
 
 def deleted_rows(conn):
-    return sorted(
-        request["deleteDimension"]["range"]["startIndex"]
+    ranges = [
+        request["deleteDimension"]["range"]
         for batch in conn.batched
         for request in batch["requests"]
-    )
+    ]
+    return sorted(i for r in ranges for i in range(r["startIndex"], r["endIndex"]))
 
 
 def updated_cells(conn):
@@ -139,11 +140,32 @@ async def test_writes_need_a_condition(filters):
     assert len(await db.read(filters)) == len(await db.read())  # reading is unchanged
 
 
-async def test_a_blank_branch_beside_a_condition_and_every_row_on_purpose():
+async def test_a_blank_branch_beside_a_condition():
     db, _ = database()
     assert await db.update({"$or": [{}], "id": 1}, {"status": "x"}) == 1
     assert await db.update({"$or": []}, {"status": "x"}) == 0
-    assert await db.update({"id": {"$ne": None}}, {"status": "x"}) == len(await db.read())
+
+
+async def test_every_row_on_purpose():
+    every = [1, 2, 3, 4, 5]  # including rows with blank cells
+    db, conn = database()
+    assert await db.update_all({"status": "x"}) == 5
+    assert updated_cells(conn) == [f"'t'!B{row + 1}" for row in every]
+    assert await db.delete_all() == 5
+    assert deleted_rows(conn) == every
+    assert len(conn.batched[0]["requests"]) == 1  # one range, and never the header
+
+
+async def test_every_row_follows_the_policy():
+    db, conn = database()
+    db.policy = AccessPolicy(confirm_destructive=True)
+    with pytest.raises(PolicyError, match="confirm=True"):
+        await db.delete_all()
+    db.policy = AccessPolicy(read_only=True)
+    for call in (db.delete_all(confirm=True), db.update_all({"status": "x"})):
+        with pytest.raises(PolicyError):
+            await call
+    assert conn.batched == [] and conn.value_batches == []
 
 
 @pytest.mark.parametrize("filters", BAD)
