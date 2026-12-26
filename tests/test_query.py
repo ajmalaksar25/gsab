@@ -132,19 +132,6 @@ async def test_gviz_retries_rate_limit_403_and_maps_html_pages(monkeypatch):
         await query_module.run_gviz_query(object(), "SHEET", "SELECT A", session=outage, retries=0)
 
 
-@pytest.mark.parametrize(
-    "failure,expected",
-    [(RefreshError("revoked"), AuthError), (TransportError("dropped"), GSABConnectionError)],
-)
-async def test_gviz_token_refresh_failures_map_to_gsab_errors(failure, expected):
-    class Session:
-        def get(self, url, timeout):
-            raise failure
-
-    with pytest.raises(expected):
-        await query_module.run_gviz_query(None, "S", "SELECT A", session=Session(), retries=0)
-
-
 def query_db():
     return manager([["id", "name", "age", "active", "day", "at"]], full_schema())[0]
 
@@ -228,6 +215,32 @@ def test_text_literals_are_quoted_without_escapes_and_stay_one_literal():
     assert sql == 'SELECT * WHERE B = "O\'Brien"'
     with pytest.raises(ValidationError, match="read()"):
         format_gviz_literal("""x' OR A != "y""")
+
+
+async def test_select_reads_the_live_position_of_a_moved_column(monkeypatch):
+    db, _ = manager([["id", "age", "name"], [1, 20, "Ann"]], full_schema())
+    seen = []
+
+    async def fake_query(sql):
+        seen.append(sql)
+        return []
+
+    monkeypatch.setattr(db, "query", fake_query)
+    await db.select("name").where("age", "in", [20, 21]).order_by("name").run()
+    assert seen == ["SELECT C WHERE (B = 20 OR B = 21) ORDER BY C"]
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [(RefreshError("revoked"), AuthError), (TransportError("dropped"), GSABConnectionError)],
+)
+async def test_gviz_token_refresh_failures_map_to_gsab_errors(failure, expected):
+    class Session:
+        def get(self, url, timeout):
+            raise failure
+
+    with pytest.raises(expected):
+        await query_module.run_gviz_query(None, "S", "SELECT A", session=Session(), retries=0)
 
 
 @pytest.mark.parametrize(

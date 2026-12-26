@@ -32,12 +32,14 @@ from ._rows import (
     decode_grid_records,
     encode_cell,
     infer_header_names,
+    locate_columns,
     matches_filters,
     materialize_unique_defaults,
     normalize_projection,
     normalize_sort_keys,
     select_tab_properties,
     sort_records,
+    typed_filters,
     update_field_cells,
     validate_count,
     validate_final_uniqueness,
@@ -45,12 +47,17 @@ from ._rows import (
 from ._rows import _match_op as _match_op
 from .connection import SheetConnection
 from .policy import AccessPolicy
-from .schema import Field, FieldType, Schema
+from .schema import Field, FieldType, Schema, _parse_gviz_date
 
 if TYPE_CHECKING:
     from .query import QueryBuilder
 
 logger = logging.getLogger(__name__)
+
+_READ_OPTIONS = {
+    "valueRenderOption": "UNFORMATTED_VALUE",
+    "dateTimeRenderOption": "FORMATTED_STRING",
+}
 
 
 class SheetManager:
@@ -69,11 +76,11 @@ class SheetManager:
         self.schema = schema
         self._sheet_id = None
         self._tab_id_cache: dict[tuple[str, str], int] = {}
+        self._headers: list[Any] = []  # row 1 as last read; empty until then
         self._drive_service = None
         self._drive_lock = threading.Lock()
         self.policy = policy or AccessPolicy()
         self._created_ids: set[str] = set()
-        self._field_map = {field.name: field for field in self.schema.fields}
         self.sheet_id = sheet_id
 
         has_encrypted_fields = any(field.encrypted for field in self.schema.fields)
@@ -89,16 +96,21 @@ class SheetManager:
             self.encryptor = None
 
     @property
+    def _field_map(self) -> dict[str, Field]:
+        return self.schema._field_map
+
+    @property
     def sheet_id(self) -> str | None:
         """The bound spreadsheet id."""
         return self._sheet_id
 
     @sheet_id.setter
     def sheet_id(self, value: str | None) -> None:
-        # Tab numeric ids are only valid for a particular spreadsheet. Changing the
-        # binding must never reuse metadata fetched for the previous spreadsheet.
+        # Tab ids and headers belong to one spreadsheet. Changing the binding must never
+        # reuse metadata fetched for the previous one.
         if value != self._sheet_id:
             self._tab_id_cache.clear()
+            self._headers = []
         self._sheet_id = value
 
     def _require_sheet(self) -> None:
@@ -139,17 +151,71 @@ class SheetManager:
             op=op,
         )
 
-    async def _write_header(self) -> None:
-        last_col = _col_letter(max(0, len(self.schema.fields) - 1))
+    async def _read_values(self, cells: str = "", *, op: str = "read") -> list[list[Any]]:
+        """Read the tab (or ``cells`` of it, from row 1) and note where each header is."""
+        result = await execute(
+            self._values().get(
+                spreadsheetId=self.sheet_id,
+                range=_quote_tab(self.schema.name) + cells,
+                **_READ_OPTIONS,
+            ),
+            op=op,
+        )
+        values = result.get("values") or []
+        self._headers = [str(header) for header in values[0]] if values else []
+        if self._headers:
+            # Columns with data but no header still count towards the tab's right end.
+            width = max(len(row) for row in values)
+            self._headers += [None] * (width - len(self._headers))
+        return values
+
+    def _columns(self) -> dict[str, int]:
+        return locate_columns(self._field_map, self._headers)
+
+    async def _refresh_headers(self) -> None:
+        self._require_sheet()
+        await self._ensure_connected()
+        await self._read_values("!1:1")
+
+    async def _write_columns(self) -> dict[str, int]:
+        """Return each field's live column, first adding the headers the tab lacks."""
+        if self._headers and not self._field_map.keys() <= set(self._headers):
+            await self._read_values()
+        headers = self._headers  # other tasks may re-read it while this one awaits
+        missing = [name for name in self._field_map if name not in headers]
+        if missing:
+            await self._ensure_width(len(headers) + len(missing))
+            await self._write_header(missing, after=headers)
+        return locate_columns(self._field_map, headers + missing)
+
+    async def _ensure_width(self, width: int) -> None:
+        meta = await execute(
+            self._spreadsheets().get(
+                spreadsheetId=self.sheet_id,
+                fields="sheets.properties(sheetId,title,gridProperties.columnCount)",
+            ),
+            op="metadata",
+        )
+        tab = select_tab_properties(meta["sheets"], self.schema.name, self.sheet_id)
+        extra = width - tab.get("gridProperties", {}).get("columnCount", width)
+        if extra > 0:
+            grow = {"sheetId": tab["sheetId"], "dimension": "COLUMNS", "length": extra}
+            await self._batch_update([{"appendDimension": grow}], op="add_columns")
+
+    async def _write_header(self, names: list[str], after: Sequence[Any] = ()) -> None:
+        """Write ``names`` into row 1, to the right of the ``after`` headers."""
+        first = len(after)
+        cells = f"{_col_letter(first)}1:{_col_letter(first + len(names) - 1)}1"
         await execute(
             self._values().update(
                 spreadsheetId=self.sheet_id,
-                range=f"{_quote_tab(self.schema.name)}!A1:{last_col}1",
+                range=f"{_quote_tab(self.schema.name)}!{cells}",
                 valueInputOption="RAW",
-                body={"values": [[field.name for field in self.schema.fields]]},
+                body={"values": [names]},
             ),
-            op="create_tab",
+            op="write_header",
         )
+        self._headers = [*after, *names]
 
     async def __aenter__(self) -> "SheetManager":
         """Connect the underlying connection and return this manager."""
@@ -210,6 +276,7 @@ class SheetManager:
         )
         self.sheet_id = result["spreadsheetId"]
         self._created_ids.add(self.sheet_id)
+        self._headers = list(self._field_map)
         sheets = result.get("sheets") or []
         if sheets:
             created_tab_id = sheets[0].get("properties", {}).get("sheetId")
@@ -236,7 +303,7 @@ class SheetManager:
         properties = (result.get("replies") or [{}])[0].get("addSheet", {}).get("properties", {})
         tab_id = properties.get("sheetId")
 
-        await self._write_header()
+        await self._write_header(list(self._field_map))
         # Cache only after both tab creation and header initialization succeed.
         if tab_id is not None:
             self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
@@ -264,15 +331,9 @@ class SheetManager:
         except NotFoundError:
             return await self.create_tab()
         # If an earlier create_tab() failed after adding the grid, row 1 may still be empty.
-        header_res = await execute(
-            self._values().get(
-                spreadsheetId=self.sheet_id, range=f"{_quote_tab(self.schema.name)}!1:1"
-            ),
-            op="ensure_tab",
-        )
-        headers = (header_res.get("values") or [[]])[0]
-        if not headers:
-            await self._write_header()
+        await self._read_values("!1:1", op="ensure_tab")
+        if not self._headers:
+            await self._write_header(list(self._field_map))
         return tab_id
 
     @classmethod
@@ -310,7 +371,7 @@ class SheetManager:
         result = await execute(
             connection.service.spreadsheets()
             .values()
-            .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab_title)}!1:1"),
+            .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab_title)}!1:1", **_READ_OPTIONS),
             op="from_sheet",
         )
         headers = (result.get("values") or [[]])[0]
@@ -392,19 +453,28 @@ class SheetManager:
         if not rows:
             return 0
         await self._check_unique(materialized)
+        if not self.schema.unique_fields:
+            await self._refresh_headers()
         await self._append_rows(rows)
         logger.info("Inserted %d row(s)", len(rows))
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
         return len(rows)
 
     async def _append_rows(self, rows: list[list[Any]]) -> None:
-        """Append already-encoded rows to the tab (no validation or uniqueness check)."""
+        """Append encoded rows (schema field order), each cell under its live header."""
+        columns = list((await self._write_columns()).values())
+        lines = []
+        for row in rows:
+            line: list[Any] = [None] * (max(columns) + 1)  # None leaves other columns untouched
+            for column, value in zip(columns, row, strict=True):
+                line[column] = value
+            lines.append(line)
         await execute(
             self._values().append(
                 spreadsheetId=self.sheet_id,
                 range=f"{_quote_tab(self.schema.name)}!A:A",
                 valueInputOption="RAW",
-                body={"values": rows},
+                body={"values": lines},
             ),
             op="insert",
             idempotent=False,
@@ -588,29 +658,22 @@ class SheetManager:
         """Read rows with their 0-based sheet row index for update/delete machinery."""
         self._require_sheet()
         await self._ensure_connected()
-        result = await execute(
-            self._values().get(
-                spreadsheetId=self.sheet_id,
-                range=_quote_tab(self.schema.name),
-                valueRenderOption="UNFORMATTED_VALUE",
-                dateTimeRenderOption="FORMATTED_STRING",
-            ),
-            op="read",
-        )
         return decode_grid_records(
-            result.get("values") or [], self._field_map, self._decode_value, filters
+            await self._read_values(),
+            self._field_map,
+            self._decode_value,
+            typed_filters(self.schema, filters),
         )
-
-    def _matches_filters(self, record: dict[str, Any], filters: dict[str, Any]) -> bool:
-        """Check whether a record matches all filters (equality or operator dicts)."""
-        return matches_filters(record, filters)
 
     def column(self, field_name: str) -> str:
-        """Return the spreadsheet column letter (A, B, …) for a schema field."""
-        names = [f.name for f in self.schema.fields]
-        if field_name not in names:
-            raise ValidationError(f"Unknown field: {field_name}. Fields: {', '.join(names)}.")
-        return _col_letter(names.index(field_name))
+        """Return the spreadsheet column letter (A, B, …) for a schema field.
+
+        Follows the live header once this manager has read the tab; schema order until then.
+        """
+        columns = self._columns()
+        if field_name not in columns:
+            raise ValidationError(f"Unknown field: {field_name}. Fields: {', '.join(columns)}.")
+        return _col_letter(columns[field_name])
 
     async def query(self, sql: str) -> list[dict[str, Any]]:
         """Run a Google Visualization (gviz) query against this tab, server-side."""
@@ -635,6 +698,10 @@ class SheetManager:
                         and value.is_integer()
                     ):
                         value = int(value)
+                    elif field.field_type == FieldType.STRING and isinstance(value, str):
+                        # A real date cell in a text column arrives as Date(2026,0,15).
+                        parsed = _parse_gviz_date(value)
+                        value = parsed.isoformat() if parsed else value
                     row[key] = self._decode_value(field, value)
         self.policy.emit({"op": "query", "sheet_id": self.sheet_id, "count": len(rows)})
         return rows
@@ -659,9 +726,14 @@ class SheetManager:
         self._tab_id_cache.pop(cache_key, None)
         raise NotFoundError(f"Tab '{self.schema.name}' not found in spreadsheet {self.sheet_id}.")
 
-    def _update_field_cells(self, row_index: int, changes: dict[str, Any]) -> list[dict[str, Any]]:
-        """Build one ``values().batchUpdate`` data item per *changed* field of a row."""
-        return update_field_cells(self.schema, row_index, changes, self._cell)
+    async def _write_changes(self, changes: list[tuple[int, dict[str, Any]]], *, op: str) -> None:
+        """Write only the changed cells, so concurrent edits to other fields aren't clobbered."""
+        columns = await self._write_columns()
+        data: list[dict[str, Any]] = []
+        for row_index, values in changes:
+            data.extend(update_field_cells(self.schema, columns, row_index, values, self._cell))
+        if data:
+            await self._batch_values(data, op=op)
 
     async def update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
         """Update records matching the filters. Returns the number of rows updated."""
@@ -675,7 +747,8 @@ class SheetManager:
         self._ensure_known_fields(updates, "update")
         self._validate_supplied_fields(updates, reject_required_empty=True)
         all_records = await self._read_indexed()
-        matching_records = [r for r in all_records if self._matches_filters(r, filters)]
+        typed = typed_filters(self.schema, filters)
+        matching_records = [r for r in all_records if matches_filters(r, typed)]
         if not matching_records:
             logger.info("No rows found matching the filters")
             return 0
@@ -685,12 +758,7 @@ class SheetManager:
             [PlannedWrite(planned_updates, targets, context="update")], all_records
         )
 
-        # Target only changed cells so concurrent edits to other fields aren't clobbered.
-        data: list[dict[str, Any]] = []
-        for record in matching_records:
-            data.extend(self._update_field_cells(record["_row_index"], planned_updates))
-        if data:
-            await self._batch_values(data, op="update")
+        await self._write_changes([(index, planned_updates) for index in targets], op="update")
         self.policy.emit(
             {"op": "update", "sheet_id": self.sheet_id, "count": len(matching_records)}
         )
@@ -718,22 +786,22 @@ class SheetManager:
         for record in existing:
             by_key.setdefault(record.get(key), []).append(record)
 
-        to_append, update_data, updated_rows, writes = self._plan_upserts(deduped, by_key)
+        to_append, changes, writes = self._plan_upserts(deduped, by_key)
         self._check_final_unique(writes, existing, exclude_fields={key})
-        if update_data:
-            await self._batch_values(update_data, op="upsert")
+        if changes:
+            await self._write_changes(changes, op="upsert")
         if to_append:
             await self._append_rows(to_append)
-        logger.info("Upserted: %d inserted, %d updated", len(to_append), updated_rows)
+        logger.info("Upserted: %d inserted, %d updated", len(to_append), len(changes))
         self.policy.emit(
             {
                 "op": "upsert",
                 "sheet_id": self.sheet_id,
                 "inserted": len(to_append),
-                "updated": updated_rows,
+                "updated": len(changes),
             }
         )
-        return {"inserted": len(to_append), "updated": updated_rows}
+        return {"inserted": len(to_append), "updated": len(changes)}
 
     def _upsert_key(self, key: str | None):
         key = key or self.schema.primary_key
@@ -765,10 +833,9 @@ class SheetManager:
         self,
         deduped: dict[Any, dict[str, Any]],
         by_key: dict[Any, list[dict[str, Any]]],
-    ) -> tuple[list[list[Any]], list[dict[str, Any]], int, list[PlannedWrite]]:
+    ) -> tuple[list[list[Any]], list[tuple[int, dict[str, Any]]], list[PlannedWrite]]:
         to_append: list[list[Any]] = []
-        update_data: list[dict[str, Any]] = []
-        updated_rows = 0
+        changes: list[tuple[int, dict[str, Any]]] = []
         writes: list[PlannedWrite] = []
         for key_value, record in deduped.items():
             matches = by_key.get(key_value)
@@ -777,16 +844,12 @@ class SheetManager:
                 self._validate_supplied_fields(planned_record, reject_required_empty=True)
                 targets = tuple(row["_row_index"] for row in matches)
                 writes.append(PlannedWrite(planned_record, targets, context="upsert"))
-                for existing_row in matches:
-                    update_data.extend(
-                        self._update_field_cells(existing_row["_row_index"], planned_record)
-                    )
-                    updated_rows += 1
+                changes.extend((index, planned_record) for index in targets)
             else:
                 materialized = self.schema.apply_defaults(record)
                 writes.append(PlannedWrite(materialized, insert=True, context="upsert"))
                 to_append.append(self._encode_row(materialized))
-        return to_append, update_data, updated_rows, writes
+        return to_append, changes, writes
 
     async def delete(self, filters: dict[str, Any], *, confirm: bool = False) -> int:
         """Delete rows matching the filters. Returns the number of rows deleted."""
@@ -827,13 +890,9 @@ class SheetManager:
     async def _grid_extent(self) -> tuple:
         """Return ``(sheetId, row_count)`` where row_count includes the header row."""
         sheet_id = await self._tab_id()
-        result = await execute(
-            self._values().get(spreadsheetId=self.sheet_id, range=_quote_tab(self.schema.name)),
-            op="extent",
-        )
         # Reading the whole tab (not A:A) counts rows whose key column is blank but which
         # have data in another column, so charts don't silently truncate their source range.
-        return sheet_id, len(result.get("values", []))
+        return sheet_id, len(await self._read_values(op="extent"))
 
     async def chart(
         self,
@@ -853,7 +912,7 @@ class SheetManager:
         if rows <= 1:
             raise ValidationError("No data rows to chart — insert records first.")
 
-        index = {field.name: i for i, field in enumerate(self.schema.fields)}
+        index = self._columns()
         spec = chart_spec(
             kind,
             title,

@@ -149,9 +149,11 @@ class QueryBuilder:
         self, manager: SheetManager, fields: tuple[str, ...] = (), *, native_dates: bool = False
     ):
         self._manager = manager
-        self._columns = [manager.column(field) for field in fields]
+        self._fields = fields
+        for field in fields:
+            manager.column(field)  # an unknown field fails here, not in run()
         self._native_dates = native_dates
-        self._where: list[str] = []
+        self._where: list[tuple[str, list[str]]] = []
         self._order: list[tuple[str, bool]] = []
         self._limit: int | None = None
         self._offset: int | None = None
@@ -178,7 +180,7 @@ class QueryBuilder:
 
     def where(self, field: str, op: str, value: Any = None) -> QueryBuilder:
         """Add an ANDed WHERE condition and return this builder."""
-        column = self._manager.column(field)
+        self._manager.column(field)
         if not isinstance(op, str) or op not in self._OPERATORS:
             raise ValidationError(
                 f"Unknown query operator {op!r}. Use one of: {', '.join(sorted(self._OPERATORS))}."
@@ -186,14 +188,14 @@ class QueryBuilder:
         if op in ("is_null", "is_not_null"):
             if value is not None:
                 raise ValidationError(f"Operator {op} does not take a value.")
-            condition = f"{column} is {'not ' if op == 'is_not_null' else ''}null"
+            tests = ["is not null" if op == "is_not_null" else "is null"]
         elif op == "in":
             if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple, set)):
                 raise ValidationError("Operator 'in' expects a non-empty list, tuple or set.")
             values = list(value)
             if not values:
                 raise ValidationError("Operator 'in' expects at least one value.")
-            condition = "(" + " OR ".join(self._equality(field, column, v) for v in values) + ")"
+            tests = [f"= {self._literal(field, v)}" for v in values]
         else:
             sql_op = self._TEXT_OPERATORS.get(op, op)
             literal = (
@@ -201,18 +203,21 @@ class QueryBuilder:
                 if op in self._TEXT_OPERATORS
                 else self._literal(field, value)
             )
-            condition = f"{column} {sql_op} {literal}"
-        self._where.append(condition)
+            tests = [f"{sql_op} {literal}"]
+        self._where.append((field, tests))
         return self
 
-    def _equality(self, field: str, column: str, value: Any) -> str:
-        return f"{column} = {self._literal(field, value)}"
+    def _condition(self, field: str, tests: list[str]) -> str:
+        column = self._manager.column(field)
+        joined = " OR ".join(f"{column} {test}" for test in tests)
+        return f"({joined})" if len(tests) > 1 else joined
 
     def order_by(self, field: str, desc: bool = False) -> QueryBuilder:
         """Add an ORDER BY key; ascending unless ``desc=True``."""
         if not isinstance(desc, bool):
             raise ValidationError("desc must be a boolean.")
-        self._order.append((self._manager.column(field), desc))
+        self._manager.column(field)
+        self._order.append((field, desc))
         return self
 
     def limit(self, n: int) -> QueryBuilder:
@@ -227,12 +232,13 @@ class QueryBuilder:
 
     def to_sql(self) -> str:
         """Render the chain as a gviz query string."""
-        select = "SELECT " + (", ".join(self._columns) if self._columns else "*")
+        column = self._manager.column
+        select = "SELECT " + (", ".join(map(column, self._fields)) or "*")
         parts = [select]
         if self._where:
-            parts.append("WHERE " + " AND ".join(self._where))
+            parts.append("WHERE " + " AND ".join(self._condition(*w) for w in self._where))
         if self._order:
-            ordering = ", ".join(column + (" DESC" if desc else "") for column, desc in self._order)
+            ordering = ", ".join(column(f) + (" DESC" if desc else "") for f, desc in self._order)
             parts.append("ORDER BY " + ordering)
         if self._limit is not None:
             parts.append(f"LIMIT {self._limit}")
@@ -242,6 +248,7 @@ class QueryBuilder:
 
     async def run(self) -> list[dict[str, Any]]:
         """Execute the built query through the manager's server-side query path."""
+        await self._manager._refresh_headers()  # letters come from the live header
         return await self._manager.query(self.to_sql())
 
 

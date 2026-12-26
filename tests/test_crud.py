@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, datetime
 
 import pytest
@@ -373,6 +374,112 @@ def test_encrypted_schema_requires_key_from_argument_or_environment(monkeypatch)
     key = Fernet.generate_key().decode()
     monkeypatch.setenv("ENCRYPTION_KEY", key)
     assert SheetManager(conn, schema).encryptor is not None
+
+
+async def test_writes_follow_the_live_header_not_the_schema_order():
+    db, conn = manager(
+        [["name", "note", "id", "age"], ["Ann", "x", 1, 20]],
+        Schema(
+            "t",
+            [
+                Field("id", FieldType.INTEGER, primary_key=True),
+                Field("age", FieldType.INTEGER, required=False),
+                Field("name", FieldType.STRING, required=False),
+            ],
+        ),
+    )
+    assert await db.update({"id": 1}, {"age": 21, "name": "Anna"}) == 1
+    assert conn.value_batches[0]["data"] == [
+        {"range": "'t'!D2", "values": [[21]]},
+        {"range": "'t'!A2", "values": [["Anna"]]},
+    ]
+    await db.bulk_upsert([{"id": 1, "age": 22}, {"id": 2, "name": "Bob"}])
+    assert [item["range"] for item in conn.value_batches[1]["data"]] == ["'t'!C2", "'t'!D2"]
+    # "note" is not in the schema: null leaves it alone.
+    assert conn.appended == [[["Bob", None, 2, ""]]]
+    assert conn.updated == []
+    assert db.column("id") == "C"
+
+
+async def test_insert_without_unique_fields_reads_only_the_header():
+    schema = Schema("t", [Field("a", FieldType.STRING), Field("b", FieldType.STRING)])
+    db, conn = manager([["b", "a"]], schema)
+    await db.insert({"a": "1", "b": "2"})
+    assert conn.appended == [[["2", "1"]]]
+    assert conn.get_ranges == ["'t'!1:1"]
+
+
+async def test_missing_header_is_added_at_the_right_end_and_the_grid_grows():
+    # Column C holds data without a header, so the new header goes after it.
+    db, conn = manager([["id"], [1, "", "loose note"]])
+    conn.metadata["sheets"][0]["properties"]["gridProperties"] = {"columnCount": 3}
+    assert await db.update({"id": 1}, {"age": 30}) == 1
+    assert conn.batched[0]["requests"] == [
+        {"appendDimension": {"sheetId": 7, "dimension": "COLUMNS", "length": 1}}
+    ]
+    assert (conn.updated[0]["range"], conn.updated[0]["body"]) == (
+        "'t'!D1:D1",
+        {"values": [["age"]]},
+    )
+    assert conn.value_batches[0]["data"] == [{"range": "'t'!D2", "values": [[30]]}]
+
+
+async def test_parallel_writes_add_a_missing_header_only_once():
+    db, conn = manager([["id"], [1], [2]])
+    await asyncio.gather(db.update({"id": 1}, {"age": 30}), db.update({"id": 2}, {"age": 40}))
+    assert {write["range"] for write in conn.updated} == {"'t'!B1:B1"}
+    cells = {item["range"] for batch in conn.value_batches for item in batch["data"]}
+    assert cells == {"'t'!B2", "'t'!B3"}
+
+
+@pytest.mark.parametrize("grid", [[], [[], ["stray"]]])
+async def test_empty_first_row_gets_the_schema_header_before_the_row(grid):
+    db, conn = manager(grid)
+    await db.insert({"id": 1, "age": 20})
+    assert (conn.updated[0]["range"], conn.updated[0]["body"]) == (
+        "'t'!A1:B1",
+        {"values": [["id", "age"]]},
+    )
+    assert conn.appended == [[[1, 20]]]
+
+
+@pytest.mark.parametrize(
+    "filters,ids",
+    [
+        ({"id": "1"}, [1]),
+        ({"id": {"$in": ["1", 2]}}, [1, 2]),
+        ({"id": {"$ne": "1"}}, [2]),
+        ({"id": 1.5}, []),
+        ({"id": 1.0}, [1]),
+        ({"id": {"$gt": 1.5}}, [2]),
+        ({"id": "abc"}, []),
+        ({"id": {"$in": ["abc", "1.5"]}}, []),
+        ({"day": "2026-01-01"}, [1]),
+        ({"day": {"$gte": "2026-01-02"}}, [2]),
+        ({"active": "true"}, [1]),
+        ({"name": {"$contains": "nn"}}, [1]),
+    ],
+)
+async def test_filter_values_are_converted_to_the_column_type(filters, ids):
+    db, _ = manager(
+        [
+            ["id", "name", "age", "active", "day", "at"],
+            [1, "Ann", 9, True, "2026-01-01", ""],
+            [2, "Bob", 10, False, "2026-02-01", ""],
+        ],
+        full_schema(),
+    )
+    assert [row["id"] for row in await db.read(filters)] == ids
+    assert await db.update(filters, {"age": 1}) == len(ids)
+    assert await db.delete(filters) == len(ids)
+
+
+async def test_cleared_rows_are_not_records_but_keep_their_place():
+    db, conn = manager([["id", "age"], [1, 20], ["", ""], [], [3, 40]])
+    assert [row["id"] for row in await db.read()] == [1, 3]
+    assert await db.count() == 2
+    assert await db.update({"age": {"$ne": 20}}, {"age": 0}) == 1
+    assert conn.value_batches[0]["data"] == [{"range": "'t'!B5", "values": [[0]]}]
 
 
 async def test_from_dataframe_writes_blanks_as_empty_cells():

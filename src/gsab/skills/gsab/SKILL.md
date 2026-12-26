@@ -62,6 +62,7 @@ asyncio.run(main())
 - Every data method is `async` — `await` it (run inside `asyncio.run(...)`).
 - One `SheetManager` binds one `SheetConnection` + one `Schema` (one tab). `create_sheet(title)` makes a new spreadsheet; set `db.sheet_id` to use an existing one.
 - A `primary_key=True` (or `unique=True`) field is enforced: a duplicate `insert` raises `DuplicateKeyError`. Use `upsert(data)` / `bulk_upsert(records)` for idempotent insert-or-update keyed on the PK (read-check-write; concurrent inserts of the same new key can still race).
+- Columns are matched by header name on every read and write, so people can reorder or add columns in the sheet.
 - Numbers/bools are stored in their real type, so server-side `query()` numeric filters work; strings stay inert text.
 - Field types: `STRING, INTEGER, FLOAT, BOOLEAN, DATE, DATETIME, JSON, ENCRYPTED`. Mark a field `encrypted=True` and pass `encryption_key=` to seal it.
 - Errors all subclass `GSABError` with actionable messages (e.g. `AuthError` → "run `gsab auth login`").

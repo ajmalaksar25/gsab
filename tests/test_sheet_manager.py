@@ -260,6 +260,16 @@ async def test_chart_builds_wide_series_counts_real_extent_and_validates_input()
     )
 
 
+async def test_chart_uses_the_live_position_of_a_moved_column():
+    reply = {"replies": [{"addChart": {"chart": {"chartId": 1}}}]}
+    db, conn = manager([["age", "note", "id"], [20, "", 1]], batch_reply=reply)
+    await db.chart(x="id", y="age")
+    chart = conn.batched[-1]["requests"][0]["addChart"]["chart"]["spec"]["basicChart"]
+    domain = chart["domains"][0]["domain"]["sourceRange"]["sources"][0]
+    series = chart["series"][0]["series"]["sourceRange"]["sources"][0]
+    assert (domain["startColumnIndex"], series["startColumnIndex"]) == (2, 0)
+
+
 async def test_chart_requires_data_rows():
     db, _ = manager([["id", "age"]])
     with pytest.raises(ValidationError, match="No data rows"):
