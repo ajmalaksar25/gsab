@@ -16,7 +16,8 @@ def offline(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("MemoryConnection must not use the network or look up credentials")
 
-    monkeypatch.setattr(socket.socket, "connect", refuse)
+    # Not socket.connect: asyncio opens a local socket for its event loop on Windows.
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr("gsab.core.connection.resolve_credentials", refuse)
     monkeypatch.setattr("gsab.core.sheet_manager.build", refuse)
 
