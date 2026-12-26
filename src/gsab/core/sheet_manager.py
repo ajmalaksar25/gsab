@@ -440,30 +440,47 @@ class SheetManager:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
         return decode_cell(self.schema, self.encryptor, field, value)
 
-    async def insert(self, data: dict[str, Any]) -> None:
-        """Insert a single record."""
-        await self.bulk_insert([data])
+    async def insert(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Insert a single record. Returns the stored row, as read() would give it."""
+        return (await self.bulk_insert([data], returning=True))[0]
 
-    async def bulk_insert(self, records: list[dict[str, Any]]) -> int:
-        """Insert many records in a single append call. Returns the number inserted."""
+    async def bulk_insert(
+        self, records: list[dict[str, Any]], *, returning: bool = False
+    ) -> int | list[dict[str, Any]]:
+        """Insert many records in a single append call.
+
+        Returns the number inserted, or with ``returning=True`` the stored rows in input
+        order, as read() would give them.
+        """
         self._require_sheet()
         self.policy.ensure_writable("insert")
         await self._ensure_connected()
         materialized = [self.schema.apply_defaults(r) for r in records]
         rows = [self._encode_row(r) for r in materialized]
         if not rows:
-            return 0
+            return [] if returning else 0
         await self._check_unique(materialized)
         if not self.schema.unique_fields:
             await self._refresh_headers()
-        await self._append_rows(rows)
+        columns = await self._append_rows(rows)
         logger.info("Inserted %d row(s)", len(rows))
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
-        return len(rows)
+        if not returning:
+            return len(rows)
+        return [self._stored_record(row, columns) for row in rows]
 
-    async def _append_rows(self, rows: list[list[Any]]) -> None:
+    def _stored_record(self, row: list[Any], columns: dict[str, int]) -> dict[str, Any]:
+        """Decode written cells (schema field order) into a record in the sheet's column order."""
+        cells = dict(zip(self._field_map, row, strict=True))
+        return {
+            name: self._decode_value(self._field_map[name], cells[name])
+            for name in sorted(columns, key=columns.get)
+        }
+
+    async def _append_rows(self, rows: list[list[Any]]) -> dict[str, int]:
         """Append encoded rows (schema field order), each cell under its live header."""
-        columns = list((await self._write_columns()).values())
+        located = await self._write_columns()
+        columns = list(located.values())
         lines = []
         for row in rows:
             line: list[Any] = [None] * (max(columns) + 1)  # None leaves other columns untouched
@@ -480,6 +497,7 @@ class SheetManager:
             op="insert",
             idempotent=False,
         )
+        return located
 
     async def _check_unique(self, records: list[dict[str, Any]]) -> None:
         """Reject a batch that would duplicate any `unique`/`primary_key` field."""

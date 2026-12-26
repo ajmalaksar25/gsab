@@ -6,6 +6,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ## [Unreleased]
 
 ### Added
+- **`insert()` returns the stored row**, as `read()` would give it (defaults and converted types filled in), with no extra API call. It returned `None` before. `bulk_insert()` still returns the count; `bulk_insert(records, returning=True)` returns the rows in input order.
 - **`$or` in filters**: `{"$or": [f1, f2], "status": "open"}` means (f1 or f2) and status is open. It nests, `{"$or": []}` matches no rows, and it works in `read`, `count`, `update`, `delete` and the MCP tools. Before, `read()` returned `[]` for it and `update()` / `delete()` rejected it.
 
 ### Fixed

@@ -29,9 +29,9 @@ Async unless noted. Import from `gsab`.
 - `await create_tab() -> int` *(Beta)* — add this schema's tab to an already-bound spreadsheet, write its header row, and return the tab's numeric `sheetId`.
 - `await ensure_tab() -> int` *(Beta)* — return the tab id, creating the tab only when missing.
 - `await SheetManager.from_sheet(connection, sheet_id, *, tab=None, policy=None, encryption_key=None)` *(Beta)* — attach to an existing spreadsheet. `tab` is a title or zero-based index (default tab 0); the live header row becomes an all-optional STRING schema.
-- `await insert(data: dict) -> None`
+- `await insert(data: dict) -> dict` — returns the stored row as `read()` would give it (defaults and types filled in), without an extra API call.
 - Every write puts each value under the live header with that field's name, so people can reorder or add columns in Google Sheets. An empty first row gets the schema's header; a schema field with no header is added as a new column at the right end.
-- `await bulk_insert(records: list[dict]) -> int` — many rows in one append; returns count. Rejects a duplicate `unique`/`primary_key` value with `DuplicateKeyError`.
+- `await bulk_insert(records: list[dict], *, returning=False) -> int | list[dict]` — many rows in one append; returns the count, or with `returning=True` the stored rows in input order. Rejects a duplicate `unique`/`primary_key` value with `DuplicateKeyError`.
 - `await upsert(data: dict, *, key=None) -> "inserted" | "updated"` — insert, or update the row whose key matches (default key = the schema's primary key). Omitted fields keep their current value.
 - `await bulk_upsert(records: list[dict], *, key=None) -> {"inserted": int, "updated": int}` — batch insert-or-update; last entry wins per key. One append + one batched update. Read-check-write (no conditional write), so concurrent inserts of the same new key can race.
 - `await read(filters: dict | None = None, *, limit=None, offset=0, sort=None, fields=None) -> list[dict]` — dicts keyed by field name, schema-typed.
