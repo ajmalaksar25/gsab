@@ -131,7 +131,7 @@ def _read_token() -> str | None:
         except Exception:
             pass
     if TOKEN_PATH.exists():
-        return TOKEN_PATH.read_text()
+        return TOKEN_PATH.read_text(encoding="utf-8")
     return None
 
 

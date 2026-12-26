@@ -99,8 +99,9 @@ def test_token_file_is_written_atomically_with_private_permissions(tmp_path, mon
     monkeypatch.setattr(resolver.os, "replace", spy_replace)
     resolver._save(TokenCreds(resolver.DEFAULT_SCOPES))
     assert token_path.exists()
-    assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
+    if os.name != "nt":  # Windows has no owner-only mode bits
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
     assert replacements and replacements[0][1] == token_path
     assert not list(config_dir.glob(".token.*"))
 

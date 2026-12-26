@@ -45,7 +45,7 @@ def _newer(latest: str, current: str) -> bool:
 
 def _read_cache() -> dict:
     try:
-        return json.loads(_CACHE.read_text())
+        return json.loads(_CACHE.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -53,7 +53,8 @@ def _read_cache() -> dict:
 def _write_cache(latest: str) -> None:
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _CACHE.write_text(json.dumps({"checked": time.time(), "latest": latest or ""}))
+        data = json.dumps({"checked": time.time(), "latest": latest or ""})
+        _CACHE.write_text(data, encoding="utf-8")
     except Exception:
         pass
 
