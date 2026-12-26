@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency: # a new push stops the checks of the one before it
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   scan:
     runs-on: ubuntu-latest
