@@ -82,8 +82,20 @@ def build_gviz_url(
     return f"{_GVIZ_URL.format(id=spreadsheet_id)}?{query}"
 
 
+def _quote_text(value: str) -> str:
+    # gviz strings have no escape sequences: text runs to the next matching quote.
+    if "'" not in value:
+        return f"'{value}'"
+    if '"' not in value:
+        return f'"{value}"'
+    raise ValidationError(
+        "The gviz query language cannot express text with both ' and \" in it. "
+        "Use read() with a filter instead."
+    )
+
+
 def format_gviz_literal(value: Any) -> str:
-    """Format one Python value as a safely escaped gviz literal."""
+    """Format one Python value as a safely quoted gviz literal."""
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -103,8 +115,7 @@ def format_gviz_literal(value: Any) -> str:
         # gviz numbers are decimal notation only — expand any exponent repr().
         return format(Decimal(repr(value)), "f")
     if isinstance(value, str):
-        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
-        return f"'{escaped}'"
+        return _quote_text(value)
     raise ValidationError(
         f"Unsupported query literal type {type(value).__name__}. "
         "Use str, int, float, bool, date, datetime, or None."

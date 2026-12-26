@@ -1,3 +1,4 @@
+import re
 import threading
 from datetime import date, datetime
 
@@ -217,11 +218,16 @@ def test_query_builder_operators_literals_and_native_dates():
     assert format_gviz_literal(1e-7) == "0.0000001"
 
 
-def test_query_builder_escapes_injection_text():
-    assert format_gviz_literal("x' OR 1=1 -- \\") == "'x\\' OR 1=1 -- \\\\'"
-    sql = query_db().select().where("name", "=", "x' OR 1=1 --").to_sql()
-    assert sql == "SELECT * WHERE B = 'x\\' OR 1=1 --'"
-    assert "B = 'x''" not in sql
+def test_text_literals_are_quoted_without_escapes_and_stay_one_literal():
+    # Google's gviz grammar has no escape sequences: '...' or "..." up to the same quote.
+    literal = re.compile(r"""'[^']*'|"[^"]*\"""")
+    for value in ("Ann", "O'Brien", 'say "hi"', "C:\\tmp", "x' OR A != '"):
+        text = format_gviz_literal(value)
+        assert literal.fullmatch(text) and text[1:-1] == value
+    sql = query_db().select().where("name", "=", "O'Brien").to_sql()
+    assert sql == 'SELECT * WHERE B = "O\'Brien"'
+    with pytest.raises(ValidationError, match="read()"):
+        format_gviz_literal("""x' OR A != "y""")
 
 
 @pytest.mark.parametrize(
