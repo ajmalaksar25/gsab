@@ -67,6 +67,7 @@ def deleted_rows(conn):
         request["deleteDimension"]["range"]
         for batch in conn.batched
         for request in batch["requests"]
+        if "deleteDimension" in request
     ]
     return sorted(i for r in ranges for i in range(r["startIndex"], r["endIndex"]))
 
@@ -153,7 +154,11 @@ async def test_every_row_on_purpose():
     assert updated_cells(conn) == [f"'t'!B{row + 1}" for row in every]
     assert await db.delete_all() == 5
     assert deleted_rows(conn) == every
-    assert len(conn.batched[0]["requests"]) == 1  # one range, and never the header
+    # A spare row first (Google keeps one unfrozen row), then one range without the header.
+    assert [next(iter(r)) for r in conn.batched[0]["requests"]] == [
+        "appendDimension",
+        "deleteDimension",
+    ]
 
 
 async def test_every_row_follows_the_policy():
