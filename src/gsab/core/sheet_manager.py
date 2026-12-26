@@ -32,6 +32,7 @@ from ._rows import (
     decode_grid_records,
     encode_cell,
     filter_fields,
+    has_condition,
     infer_header_names,
     locate_columns,
     matches_filters,
@@ -759,12 +760,23 @@ class SheetManager:
         if data:
             await self._batch_values(data, op=op)
 
+    def _require_condition(self, filters: dict[str, Any] | None, op: str) -> None:
+        if not filters or not has_condition(filters):
+            raise ValidationError(
+                f"{op}() needs a filter with a condition; this one would {op} every row. "
+                f"Leave out blank conditions, or call {op}_all() to {op} every row on purpose."
+            )
+
     async def update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
         """Update records matching the filters. Returns the number of rows updated."""
-        if not filters:
-            raise ValidationError(
-                "update() requires a non-empty filters dict; refusing to update every row."
-            )
+        self._require_condition(filters, "update")
+        return await self._update(filters, updates)
+
+    async def update_all(self, updates: dict[str, Any]) -> int:
+        """Update every row. Returns the number of rows updated."""
+        return await self._update({}, updates)
+
+    async def _update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
         self._require_sheet()
         self.policy.ensure_writable("update")
         self._ensure_known_fields(filter_fields(filters), "update filters")
@@ -877,10 +889,14 @@ class SheetManager:
 
     async def delete(self, filters: dict[str, Any], *, confirm: bool = False) -> int:
         """Delete rows matching the filters. Returns the number of rows deleted."""
-        if not filters:
-            raise ValidationError(
-                "delete() requires a non-empty filters dict; refusing to delete every row."
-            )
+        self._require_condition(filters, "delete")
+        return await self._delete(filters, confirm)
+
+    async def delete_all(self, *, confirm: bool = False) -> int:
+        """Delete every row, keeping the header. Returns the number of rows deleted."""
+        return await self._delete({}, confirm)
+
+    async def _delete(self, filters: dict[str, Any], confirm: bool) -> int:
         self._require_sheet()
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
@@ -892,20 +908,26 @@ class SheetManager:
         # Always resolve the live tab id before destructive row deletion so a tab
         # renamed/replaced in Google Sheets never deletes rows from the wrong tab.
         sheet_id = await self._tab_id(refresh=True)
-        # Highest index first so deleting a row never shifts the ones still to delete.
-        indices = sorted({record["_row_index"] for record in rows}, reverse=True)
+        indices = sorted({record["_row_index"] for record in rows})
+        ranges: list[list[int]] = []
+        for i in indices:
+            if ranges and ranges[-1][1] == i:
+                ranges[-1][1] = i + 1
+            else:
+                ranges.append([i, i + 1])
+        # Highest first so deleting a range never shifts the ones still to delete.
         requests = [
             {
                 "deleteDimension": {
                     "range": {
                         "sheetId": sheet_id,
                         "dimension": "ROWS",
-                        "startIndex": i,
-                        "endIndex": i + 1,
+                        "startIndex": start,
+                        "endIndex": end,
                     }
                 }
             }
-            for i in indices
+            for start, end in reversed(ranges)
         ]
         await self._batch_update(requests, op="delete", idempotent=False)
         self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(indices)})

@@ -144,6 +144,14 @@ def filter_fields(filters: dict[str, Any]) -> Iterable[str]:
             yield name
 
 
+def has_condition(filters: dict[str, Any]) -> bool:
+    """False when nothing in the filter narrows the rows, as in ``{}`` or ``{"$or": [{}]}``."""
+    return any(
+        all(has_condition(branch) for branch in _or_branches(cond)) if name == "$or" else cond != {}
+        for name, cond in filters.items()
+    )
+
+
 def typed_filters(schema: Schema, filters: dict[str, Any] | None) -> dict[str, Any]:
     """Convert filter values to their column's type, so "1" and 1 find the same row."""
     typed = {}

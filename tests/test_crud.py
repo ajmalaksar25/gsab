@@ -325,14 +325,14 @@ async def test_upsert_documents_read_check_write_race_window():
 
 
 async def test_delete_uses_true_row_indices_bottom_up_and_refreshes_tab_id():
-    conn = FakeConnection([["id", "age"], [1, 20], [2, 30], [2, 30], [3, 40]])
+    conn = FakeConnection([["id", "age"], [1, 20], [2, 30], [2, 30], [3, 40], [2, 50]])
     db = SheetManager(conn, pk_schema(), sheet_id="SHEET")
     db._tab_id_cache[("SHEET", "t")] = 999
-    assert await db.delete({"id": 2}) == 2
+    assert await db.delete({"id": 2}) == 3
     ranges = [r["deleteDimension"]["range"] for r in conn.batched[-1]["requests"]]
     assert [(r["startIndex"], r["endIndex"], r["sheetId"]) for r in ranges] == [
-        (3, 4, 7),
-        (2, 3, 7),
+        (5, 6, 7),
+        (2, 4, 7),
     ]
     assert await db.delete({"id": 99}) == 0
     assert len(conn.batched) == 1

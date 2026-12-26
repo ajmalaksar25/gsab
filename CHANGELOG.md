@@ -8,6 +8,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ### Added
 - **`MemoryConnection`**: use it in place of `SheetConnection` to test an app with no Google account or network. Same API, filters and types; `query()` / `select().run()` need Google and raise `ValidationError`.
 - **`insert()` returns the stored row**, as `read()` would give it (defaults and converted types filled in), with no extra API call. It returned `None` before. `bulk_insert()` still returns the count; `bulk_insert(records, returning=True)` returns the rows in input order.
+- **`delete_all()` and `update_all(updates)`** delete or update every row on purpose, and return the count. They follow the access policy like `delete()` and `update()`.
 - **`$or` in filters**: `{"$or": [f1, f2], "status": "open"}` means (f1 or f2) and status is open. It nests, `{"$or": []}` matches no rows, and it works in `read`, `count`, `update`, `delete` and the MCP tools. Before, `read()` returned `[]` for it and `update()` / `delete()` rejected it.
 
 ### Fixed
@@ -22,6 +23,8 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - **`gsab import` accepts a true/false column with blanks.**
 
 ### Changed
+- `delete()` sends one request per block of neighbouring rows instead of one per row.
+- **`update()` and `delete()` refuse any filter with no condition in it**, not only `{}`: `{"$or": [{"id": 1}, {}]}` and `{"id": {}}` match every row too. Use the new `delete_all()` and `update_all()` to mean every row. `read()` and `count()` are unchanged.
 - An `insert` on a schema without a `unique` field, each MCP tool call and each `select().run()` now make one extra read, of the header row.
 - CI runs on Linux, macOS and Windows and weekly, and starts the built wheel's `gsab mcp` the way different apps do (`tests/hosts.py`).
 
