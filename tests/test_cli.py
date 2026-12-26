@@ -173,6 +173,7 @@ def test_import_csv_converts_nan_and_nullable_pandas_missing_values(tmp_path, mo
     frame = pd.DataFrame(
         {
             "plain_float": [1.5, float("nan")],
+            "bool_with_blank": [True, float("nan")],
             "nullable_int": pd.Series([1, pd.NA], dtype="Int64"),
             "nullable_float": pd.Series([2.5, pd.NA], dtype="Float64"),
             "nullable_bool": pd.Series([True, pd.NA], dtype="boolean"),
@@ -182,16 +183,15 @@ def test_import_csv_converts_nan_and_nullable_pandas_missing_values(tmp_path, mo
     monkeypatch.setattr(pd, "read_csv", lambda path: frame)
     captured = {}
 
-    class ImportManager:
-        def __init__(self, connection, schema):
-            captured["schema"] = schema
-
+    class ImportManager(sm_module.SheetManager):
         async def create_sheet(self, title):
+            captured["schema"] = self.schema
             return "IMPORTED"
 
-        async def from_dataframe(self, df):
-            captured["rows"] = df.to_dict("records")
-            return len(captured["rows"])
+        async def bulk_insert(self, records):
+            captured["rows"] = records
+            assert [self.schema.validate(record) for record in records] == [[], []]
+            return len(records)
 
     monkeypatch.setattr(sm_module, "SheetManager", ImportManager)
     csv_path = tmp_path / "input.csv"
@@ -200,12 +200,14 @@ def test_import_csv_converts_nan_and_nullable_pandas_missing_values(tmp_path, mo
     assert result.exit_code == 0, result.output
     assert captured["rows"][1] == {
         "plain_float": None,
+        "bool_with_blank": None,
         "nullable_int": None,
         "nullable_float": None,
         "nullable_bool": None,
         "nullable_string": None,
     }
     inferred = {field.name: field.field_type for field in captured["schema"].fields}
+    assert inferred["bool_with_blank"].name == "BOOLEAN"
     assert inferred["nullable_int"].name == "INTEGER"
     assert inferred["nullable_float"].name == "FLOAT"
     assert inferred["nullable_bool"].name == "BOOLEAN"

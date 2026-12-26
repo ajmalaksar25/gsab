@@ -5,7 +5,7 @@ from cryptography.fernet import Fernet
 
 from gsab import AccessPolicy, EncryptionError, Field, FieldType, Schema, SheetManager
 from gsab.exceptions import DuplicateKeyError, PolicyError, ValidationError
-from tests.conftest import FakeConnection, manager, pk_schema, unique_schema
+from tests.conftest import FakeConnection, full_schema, manager, pk_schema, unique_schema
 
 
 def unique_db(grid=None):
@@ -373,3 +373,14 @@ def test_encrypted_schema_requires_key_from_argument_or_environment(monkeypatch)
     key = Fernet.generate_key().decode()
     monkeypatch.setenv("ENCRYPTION_KEY", key)
     assert SheetManager(conn, schema).encryptor is not None
+
+
+async def test_from_dataframe_writes_blanks_as_empty_cells():
+    pd = pytest.importorskip("pandas")
+    db, conn = manager([["id", "name", "age", "active", "day", "at"]], full_schema())
+    frame = pd.DataFrame({"id": [1, 2], "at": [pd.Timestamp("2026-01-01"), None]})
+    frame["name"] = ["Ann", float("nan")]
+    assert await db.from_dataframe(frame) == 2
+    assert conn.appended == [
+        [[1, "Ann", "", "", "", "2026-01-01T00:00:00"], [2, "", "", "", "", ""]]
+    ]

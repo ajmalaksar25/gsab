@@ -418,7 +418,9 @@ class SheetManager:
 
     async def from_dataframe(self, df) -> int:
         """Insert every row of a pandas DataFrame in bulk. Returns the number inserted."""
-        return await self.bulk_insert(df.to_dict("records"))
+        # astype(object) keeps pandas from turning None back into NaN/NaT; blanks become
+        # empty cells.
+        return await self.bulk_insert(df.astype(object).where(df.notna(), None).to_dict("records"))
 
     async def to_dataframe(self, filters: dict[str, Any] | None = None):
         """Read records into a pandas DataFrame (install the `pandas` extra)."""
