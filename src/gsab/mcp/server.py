@@ -93,19 +93,28 @@ def _make_tools(state: _ServerState) -> dict[str, tuple]:
     async def read(
         sheet_id: str, filters: dict[str, Any] | None = None, limit: int | None = None
     ) -> list[dict[str, Any]]:
-        """Read rows as dicts, optionally filtered by equality or operator expressions."""
+        """Read rows as dicts, optionally filtered by equality or operator expressions.
+
+        Filters are ANDed; {"$or": [filter, filter]} matches rows that match any of them.
+        """
         db = await state.attach(sheet_id)
         rows = await db.read(filters)
         return rows[:limit] if limit is not None else rows
 
     async def update(sheet_id: str, filters: dict[str, Any], changes: dict[str, Any]) -> str:
-        """Update rows matching ``filters``, applying ``changes``. Returns the count changed."""
+        """Update rows matching ``filters``, applying ``changes``. Returns the count changed.
+
+        ``filters`` work as in ``read``, including ``$or``.
+        """
         db = await state.attach(sheet_id)
         n = await db.update(filters, _stringify_row(changes))
         return f"updated {n} row(s)"
 
     async def delete(sheet_id: str, filters: dict[str, Any], confirm: bool = False) -> str:
-        """Delete rows matching filters; pass confirm=True when policy requires it."""
+        """Delete rows matching filters; pass confirm=True when policy requires it.
+
+        ``filters`` work as in ``read``, including ``$or``.
+        """
         db = await state.attach(sheet_id)
         n = await db.delete(filters, confirm=confirm)
         return f"Deleted {n} row(s) from '{db.schema.name}'. WARNING: permanent, cannot be undone."

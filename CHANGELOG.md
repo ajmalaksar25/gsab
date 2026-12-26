@@ -5,6 +5,9 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+### Added
+- **`$or` in filters**: `{"$or": [f1, f2], "status": "open"}` means (f1 or f2) and status is open. It nests, `{"$or": []}` matches no rows, and it works in `read`, `count`, `update`, `delete` and the MCP tools. Before, `read()` returned `[]` for it and `update()` / `delete()` rejected it.
+
 ### Fixed
 - **Writes land under the right header.** `insert`, `update`, `upsert`, `chart` and `select()` used the schema's column order while reads used the sheet's header, so a column moved in Google Sheets got another field's values. They now use the live header. An empty first row gets the schema's header first; a schema field with no header is added as a new column at the right end. The MCP server re-reads the header on every call instead of once.
 - **Filters convert values to the column's type.** `{"id": "1"}` on an INTEGER column, or `{"id": 1}` over MCP (where columns are text), matched nothing, so `delete({"id": {"$nin": [1, 2]}})` deleted the rows it was meant to keep. A text column ordered against a number now compares numerically.

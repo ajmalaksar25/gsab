@@ -38,6 +38,7 @@ Async unless noted. Import from `gsab`.
   - Filters: `{field: value}` (equality) or `{field: {op: value}}`. Values are converted to the column's type, so `"1"` and `1` find the same INTEGER row and `"2026-01-01"` works on a DATE; a value that can't be converted (`1.5` or `"abc"` on an INTEGER) equals nothing. A text column ordered against a number (`{"$gt": 9}`) compares numerically.
   - Rows a person has cleared are skipped, not returned as empty records.
   - Operators: `$eq $ne $gt $gte $lt $lte $in $nin $contains $regex`.
+  - `$or`: `{"$or": [f1, f2], "status": "open"}` is (f1 or f2) and status is open. Each entry is a full filter and may nest `$or`; `{"$or": []}` matches no rows. Same in `count`, `update`, `delete` and the MCP tools. `select().where()` has no OR across fields.
   - `limit`/`offset` are non-negative (`limit=0` returns `[]`). `sort` is `"age"` ascending, `"-age"` descending, or a sequence of those keys (None values sort last). `fields` projects only those keys. Unknown sort/projection fields raise `ValidationError`. *(Pagination/sort/projection are Beta.)*
 - `await get(key_value, *, key=None) -> dict | None` *(Beta)* — one row by primary key (or explicit key field).
 - `await find_one(filters) -> dict | None`; `await count(filters=None) -> int` *(Beta)*.

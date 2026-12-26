@@ -4,7 +4,7 @@ import inspect
 import logging
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +31,7 @@ from ._rows import (
     decode_cell,
     decode_grid_records,
     encode_cell,
+    filter_fields,
     infer_header_names,
     locate_columns,
     matches_filters,
@@ -401,7 +402,7 @@ class SheetManager:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
         return [self._cell(field, data.get(field.name)) for field in self.schema.fields]
 
-    def _ensure_known_fields(self, values: dict[str, Any], action: str) -> None:
+    def _ensure_known_fields(self, values: Iterable[str], action: str) -> None:
         unknown = sorted(set(values) - set(self._field_map))
         if unknown:
             raise ValidationError(
@@ -543,7 +544,12 @@ class SheetManager:
         sort: str | Sequence[str] | None = None,
         fields: str | Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Read records matching the filters, as dicts keyed by field name."""
+        """Read records matching the filters, as dicts keyed by field name.
+
+        Filters are ANDed: ``{"field": value}`` or ``{"field": {"$gt": value}}``. ``"$or"``
+        takes a list of filters, at least one of which must match (an empty list matches
+        nothing). update(), delete() and count() take the same filters.
+        """
         if limit is not None:
             self._validate_count(limit, "limit")
         self._validate_count(offset, "offset")
@@ -743,7 +749,7 @@ class SheetManager:
             )
         self._require_sheet()
         self.policy.ensure_writable("update")
-        self._ensure_known_fields(filters, "update filters")
+        self._ensure_known_fields(filter_fields(filters), "update filters")
         self._ensure_known_fields(updates, "update")
         self._validate_supplied_fields(updates, reject_required_empty=True)
         all_records = await self._read_indexed()
@@ -860,7 +866,7 @@ class SheetManager:
         self._require_sheet()
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
-        self._ensure_known_fields(filters, "delete filters")
+        self._ensure_known_fields(filter_fields(filters), "delete filters")
         rows = await self._read_indexed(filters)
         if not rows:
             return 0
