@@ -21,12 +21,13 @@ _ROLE_ALIASES = {
 }
 
 
-def _norm_role(role: str) -> str:
+def _norm_role(role: Any, name: str = "share role") -> str:
     """Normalize a share role (aliasing the Sheets UI term 'editor' -> 'writer')."""
-    normalized = _ROLE_ALIASES.get(role.lower(), role.lower())
+    lowered = role.lower() if isinstance(role, str) else None
+    normalized = _ROLE_ALIASES.get(lowered, lowered)
     if normalized not in _ROLE_RANK:
         raise ValidationError(
-            f"share role must be one of {', '.join(_ROLE_RANK)} "
+            f"{name} must be one of {', '.join(_ROLE_RANK)} "
             "('editor' is accepted as an alias for 'writer')."
         )
     return normalized
@@ -45,8 +46,8 @@ class AccessPolicy:
     on_activity: Callable[[dict[str, Any]], None] | None = None
 
     def __post_init__(self) -> None:
-        self.default_share_role = _norm_role(self.default_share_role)
-        self.max_share_role = _norm_role(self.max_share_role)
+        self.default_share_role = _norm_role(self.default_share_role, "default_share_role")
+        self.max_share_role = _norm_role(self.max_share_role, "max_share_role")
         if _ROLE_RANK[self.default_share_role] > _ROLE_RANK[self.max_share_role]:
             raise ValidationError(
                 f"default_share_role '{self.default_share_role}' exceeds max_share_role "

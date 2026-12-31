@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from gsab import AccessPolicy
@@ -95,6 +97,15 @@ def test_load_rejects_a_profile_that_is_not_an_object(tmp_path):
     path = tmp_path / "policy.json"
     path.write_text("[]", encoding="utf-8")
     with pytest.raises(ValidationError, match="expected a JSON object"):
+        AccessPolicy.load(str(path))
+
+
+@pytest.mark.parametrize("field", ["default_share_role", "max_share_role"])
+@pytest.mark.parametrize("value", [None, 123, ["reader"]])
+def test_load_names_the_role_field_that_is_not_text(tmp_path, field, value):
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps({field: value}), encoding="utf-8")
+    with pytest.raises(ValidationError, match=field):
         AccessPolicy.load(str(path))
 
 
