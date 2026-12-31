@@ -3,8 +3,9 @@ import contextlib
 import inspect
 import logging
 import os
+import sys
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
@@ -25,13 +26,16 @@ from ._charts import _CHART_TYPES as _CHART_TYPES
 from ._charts import add_chart_request, chart_spec, validate_chart_args
 from ._rows import _OPERATORS as _OPERATORS
 from ._rows import (
+    GridColumn,
+    GridRow,
     PlannedWrite,
     _col_letter,
     _quote_tab,
-    decode_cell,
-    decode_grid_records,
+    build_record,
+    cell_decoder,
     encode_cell,
     filter_fields,
+    grid_columns,
     has_condition,
     infer_header_names,
     locate_columns,
@@ -39,10 +43,10 @@ from ._rows import (
     materialize_unique_defaults,
     normalize_projection,
     normalize_sort_keys,
+    scan_grid,
     select_tab_properties,
-    sort_records,
+    sort_rows,
     typed_filters,
-    update_field_cells,
     validate_count,
     validate_final_uniqueness,
 )
@@ -428,18 +432,9 @@ class SheetManager:
         if errors:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
 
-    def _check_final_unique(
-        self,
-        writes: list[PlannedWrite],
-        all_records: list[dict[str, Any]],
-        *,
-        exclude_fields: set[str] | None = None,
-    ) -> None:
-        validate_final_uniqueness(self.schema, all_records, writes, exclude_fields=exclude_fields)
-
     def _decode_value(self, field, value: Any) -> Any:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
-        return decode_cell(self.schema, self.encryptor, field, value)
+        return cell_decoder(self.encryptor, field)(value)
 
     async def insert(self, data: dict[str, Any]) -> dict[str, Any]:
         """Insert a single record. Returns the stored row, as read() would give it."""
@@ -468,23 +463,24 @@ class SheetManager:
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
         if not returning:
             return len(rows)
-        return [self._stored_record(row, columns) for row in rows]
+        return self._stored_records(rows, columns)
 
-    def _stored_record(self, row: list[Any], columns: dict[str, int]) -> dict[str, Any]:
-        """Decode written cells (schema field order) into a record in the sheet's column order."""
-        cells = dict(zip(self._field_map, row, strict=True))
-        return {
-            name: self._decode_value(self._field_map[name], cells[name])
-            for name in sorted(columns, key=columns.get)
-        }
+    def _stored_records(
+        self, rows: list[list[Any]], columns: dict[str, int]
+    ) -> list[dict[str, Any]]:
+        """Decode written rows (schema field order) into records in the sheet's column order."""
+        written = grid_columns(list(self._field_map), self._field_map, self.encryptor)
+        written.sort(key=lambda column: columns[column.name])
+        return [build_record(written, row, {}) for row in rows]
 
     async def _append_rows(self, rows: list[list[Any]]) -> dict[str, int]:
         """Append encoded rows (schema field order), each cell under its live header."""
         located = await self._write_columns()
         columns = list(located.values())
+        width = max(columns) + 1
         lines = []
         for row in rows:
-            line: list[Any] = [None] * (max(columns) + 1)  # None leaves other columns untouched
+            line: list[Any] = [None] * width  # None leaves other columns untouched
             for column, value in zip(columns, row, strict=True):
                 line[column] = value
             lines.append(line)
@@ -502,9 +498,11 @@ class SheetManager:
 
     async def _check_unique(self, records: list[dict[str, Any]]) -> None:
         """Reject a batch that would duplicate any `unique`/`primary_key` field."""
-        existing = await self._read_indexed() if self.schema.unique_fields else []
+        if not self.schema.unique_fields:
+            return
+        existing = await self._read_indexed(fields=[f.name for f in self.schema.unique_fields])
         writes = [PlannedWrite(record, insert=True, context="insert") for record in records]
-        self._check_final_unique(writes, existing)
+        validate_final_uniqueness(self.schema, existing, writes)
 
     async def from_dataframe(self, df) -> int:
         """Insert every row of a pandas DataFrame in bulk. Returns the number inserted."""
@@ -532,28 +530,6 @@ class SheetManager:
             for field in self.schema.fields
         ]
 
-    @staticmethod
-    def _validate_count(value: Any, name: str) -> int:
-        return validate_count(value, name)
-
-    def _sort_keys(self, sort: str | Sequence[str] | None) -> list[tuple[str, bool]]:
-        """Normalize read() sort input to ``[(field, descending), ...]``."""
-        return normalize_sort_keys(sort, self._field_map)
-
-    def _projection(self, fields: str | Sequence[str] | None) -> list[str] | None:
-        """Normalize and validate the optional read() field projection."""
-        return normalize_projection(fields, self._field_map)
-
-    @staticmethod
-    def _compare_scalar(left: Any, right: Any) -> int:
-        from ._rows import compare_scalar
-
-        return compare_scalar(left, right)
-
-    def _sort_records(self, records: list[dict[str, Any]], keys: list[tuple[str, bool]]) -> None:
-        """Stable multi-key sort; None values always sort last, even descending."""
-        sort_records(records, keys)
-
     async def read(
         self,
         filters: dict[str, Any] | None = None,
@@ -570,23 +546,25 @@ class SheetManager:
         nothing). update(), delete() and count() take the same filters.
         """
         if limit is not None:
-            self._validate_count(limit, "limit")
-        self._validate_count(offset, "offset")
-        sort_keys = self._sort_keys(sort)
-        projection = self._projection(fields)
+            validate_count(limit, "limit")
+        validate_count(offset, "offset")
+        sort_keys = normalize_sort_keys(sort, self._field_map)
+        projection = normalize_projection(fields, self._field_map)
         self._require_sheet()
         if limit == 0:
             records = []
         else:
-            records = await self._read_indexed(filters)
-            for record in records:
-                record.pop("_row_index", None)
-        if sort_keys:
-            self._sort_records(records, sort_keys)
-        if offset:
-            records = records[offset:]
-        if limit is not None:
-            records = records[:limit]
+            columns, rows = await self._scan(filters, [name for name, _ in sort_keys])
+            if sort_keys:
+                rows = sort_rows(list(rows), sort_keys)
+            if projection is not None:
+                columns = [column for column in columns if column.name in projection]
+            wanted = range(offset, sys.maxsize if limit is None else offset + limit)
+            records = [
+                build_record(columns, row.cells, row.decoded)
+                for n, row in enumerate(rows)
+                if n in wanted
+            ]
         if projection is not None:
             records = [{name: record.get(name) for name in projection} for record in records]
         self.policy.emit({"op": "read", "sheet_id": self.sheet_id, "count": len(records)})
@@ -618,8 +596,8 @@ class SheetManager:
 
     async def count(self, filters: dict[str, Any] | None = None) -> int:
         """Count rows matching the optional filters."""
-        rows = await self._read_indexed(filters)
-        count = len(rows)
+        _, rows = await self._scan(filters)
+        count = sum(1 for _ in rows)
         self.policy.emit({"op": "count", "sheet_id": self.sheet_id, "count": count})
         return count
 
@@ -679,16 +657,22 @@ class SheetManager:
             first = False
             await asyncio.sleep(interval)
 
-    async def _read_indexed(self, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """Read rows with their 0-based sheet row index for update/delete machinery."""
+    async def _scan(
+        self, filters: dict[str, Any] | None = None, fields: Iterable[str] = ()
+    ) -> tuple[list[GridColumn], Iterator[GridRow]]:
+        """Read the tab; return its columns and its matching rows, with ``fields`` decoded."""
         self._require_sheet()
         await self._ensure_connected()
-        return decode_grid_records(
-            await self._read_values(),
-            self._field_map,
-            self._decode_value,
-            typed_filters(self.schema, filters),
-        )
+        values = await self._read_values()
+        columns = grid_columns(values[0] if values else [], self._field_map, self.encryptor)
+        return columns, scan_grid(values, columns, typed_filters(self.schema, filters), fields)
+
+    async def _read_indexed(
+        self, filters: dict[str, Any] | None = None, fields: Iterable[str] = ()
+    ) -> dict[int, dict[str, Any]]:
+        """Map the 0-based sheet index of each matching row to its ``fields``."""
+        _, rows = await self._scan(filters, fields)
+        return {row.index: row.decoded for row in rows}
 
     def column(self, field_name: str) -> str:
         """Return the spreadsheet column letter (A, B, …) for a schema field.
@@ -753,10 +737,20 @@ class SheetManager:
 
     async def _write_changes(self, changes: list[tuple[int, dict[str, Any]]], *, op: str) -> None:
         """Write only the changed cells, so concurrent edits to other fields aren't clobbered."""
-        columns = await self._write_columns()
-        data: list[dict[str, Any]] = []
-        for row_index, values in changes:
-            data.extend(update_field_cells(self.schema, columns, row_index, values, self._cell))
+        tab = _quote_tab(self.schema.name)
+        columns = {
+            name: f"{tab}!{_col_letter(index)}"
+            for name, index in (await self._write_columns()).items()
+        }
+        data = [
+            {
+                "range": f"{columns[field.name]}{row_index + 1}",
+                "values": [[self._cell(field, values[field.name])]],
+            }
+            for row_index, values in changes
+            for field in self.schema.fields
+            if field.name in values
+        ]
         if data:
             await self._batch_values(data, op=op)
 
@@ -782,23 +776,19 @@ class SheetManager:
         self._ensure_known_fields(filter_fields(filters), "update filters")
         self._ensure_known_fields(updates, "update")
         self._validate_supplied_fields(updates, reject_required_empty=True)
-        all_records = await self._read_indexed()
+        written_unique = {f.name for f in self.schema.unique_fields if f.name in updates}
+        rows = await self._read_indexed(fields={*filter_fields(filters), *written_unique})
         typed = typed_filters(self.schema, filters)
-        matching_records = [r for r in all_records if matches_filters(r, typed)]
-        if not matching_records:
+        targets = tuple(index for index, row in rows.items() if matches_filters(row, typed))
+        if not targets:
             logger.info("No rows found matching the filters")
             return 0
         planned_updates = materialize_unique_defaults(self.schema, updates)
-        targets = tuple(record["_row_index"] for record in matching_records)
-        self._check_final_unique(
-            [PlannedWrite(planned_updates, targets, context="update")], all_records
-        )
+        validate_final_uniqueness(self.schema, rows, [PlannedWrite(planned_updates, targets)])
 
         await self._write_changes([(index, planned_updates) for index in targets], op="update")
-        self.policy.emit(
-            {"op": "update", "sheet_id": self.sheet_id, "count": len(matching_records)}
-        )
-        return len(matching_records)
+        self.policy.emit({"op": "update", "sheet_id": self.sheet_id, "count": len(targets)})
+        return len(targets)
 
     async def upsert(self, data: dict[str, Any], *, key: str | None = None) -> str:
         """Insert ``data``, or update the existing row with the same key."""
@@ -817,13 +807,14 @@ class SheetManager:
             return {"inserted": 0, "updated": 0}
 
         await self._ensure_connected()
-        existing = await self._read_indexed()
-        by_key: dict[Any, list[dict[str, Any]]] = {}
-        for record in existing:
-            by_key.setdefault(record.get(key), []).append(record)
+        unique = [field.name for field in self.schema.unique_fields]
+        existing = await self._read_indexed(fields=[key, *unique])
+        by_key: dict[Any, list[int]] = {}
+        for index, row in existing.items():
+            by_key.setdefault(row.get(key), []).append(index)
 
         to_append, changes, writes = self._plan_upserts(deduped, by_key)
-        self._check_final_unique(writes, existing, exclude_fields={key})
+        validate_final_uniqueness(self.schema, existing, writes, exclude_fields={key})
         if changes:
             await self._write_changes(changes, op="upsert")
         if to_append:
@@ -868,7 +859,7 @@ class SheetManager:
     def _plan_upserts(
         self,
         deduped: dict[Any, dict[str, Any]],
-        by_key: dict[Any, list[dict[str, Any]]],
+        by_key: dict[Any, list[int]],
     ) -> tuple[list[list[Any]], list[tuple[int, dict[str, Any]]], list[PlannedWrite]]:
         to_append: list[list[Any]] = []
         changes: list[tuple[int, dict[str, Any]]] = []
@@ -878,7 +869,7 @@ class SheetManager:
             if matches:
                 planned_record = materialize_unique_defaults(self.schema, record)
                 self._validate_supplied_fields(planned_record, reject_required_empty=True)
-                targets = tuple(row["_row_index"] for row in matches)
+                targets = tuple(matches)
                 writes.append(PlannedWrite(planned_record, targets, context="upsert"))
                 changes.extend((index, planned_record) for index in targets)
             else:
@@ -901,14 +892,13 @@ class SheetManager:
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
         self._ensure_known_fields(filter_fields(filters), "delete filters")
-        rows = await self._read_indexed(filters)
-        if not rows:
+        indices = list(await self._read_indexed(filters))
+        if not indices:
             return 0
 
         # Always resolve the live tab id before destructive row deletion so a tab
         # renamed/replaced in Google Sheets never deletes rows from the wrong tab.
         sheet_id = await self._tab_id(refresh=True)
-        indices = sorted({record["_row_index"] for record in rows})
         ranges: list[list[int]] = []
         for i in indices:
             if ranges and ranges[-1][1] == i:

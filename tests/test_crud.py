@@ -5,6 +5,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from gsab import AccessPolicy, EncryptionError, Field, FieldType, Schema, SheetManager
+from gsab.core.schema import _CONVERTERS
 from gsab.exceptions import DuplicateKeyError, PolicyError, ValidationError
 from tests.conftest import FakeConnection, full_schema, manager, pk_schema, unique_schema
 
@@ -92,6 +93,83 @@ async def test_read_rejects_bad_pagination_sort_and_projection(kwargs):
     with pytest.raises(ValidationError):
         await db.read(**kwargs)
     assert conn.get_ranges == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda db: db.read(limit=1),
+        lambda db: db.read({"id": 1}, fields="id"),
+        lambda db: db.get(1),
+        lambda db: db.count({"id": 1}),
+        lambda db: db.update({"id": 1}, {"name": "x"}),
+        lambda db: db.delete({"id": 1}),
+    ],
+)
+@pytest.mark.parametrize("bad", [[2, "maybe", ""], [2, "", "not-ciphertext"]])
+async def test_an_unreadable_cell_is_reported_even_in_a_row_that_does_not_match(call, bad):
+    schema = Schema(
+        "t",
+        [
+            Field("id", FieldType.INTEGER, primary_key=True),
+            Field("active", FieldType.BOOLEAN, required=False),
+            Field("name", FieldType.STRING, required=False, encrypted=True),
+        ],
+    )
+    grid = [["id", "active", "name"], [1, True, ""], bad]
+    conn = FakeConnection(grid)
+    db = SheetManager(conn, schema, Fernet.generate_key().decode(), sheet_id="SHEET")
+    with pytest.raises((ValidationError, EncryptionError)):
+        await call(db)
+    assert conn.value_batches == conn.batched == []
+
+
+async def test_filtered_read_converts_other_fields_only_for_matching_rows(monkeypatch):
+    converted = []
+    monkeypatch.setitem(_CONVERTERS, FieldType.STRING, lambda value: converted.append(value))
+    schema = Schema(
+        "t", [Field("id", FieldType.INTEGER), Field("name", FieldType.STRING, required=False)]
+    )
+    db, _ = manager([["id", "name"], [1, "a"], [2, "b"], [3, "c"]], schema)
+    await db.read({"id": 2})
+    await db.read(limit=1)
+    await db.read(fields="id")
+    await db.count()
+    assert converted == ["b", "a"]
+
+
+async def test_sort_puts_blanks_last_and_compares_mixed_values_as_text():
+    schema = Schema(
+        "t",
+        [Field("id", FieldType.INTEGER), Field("n", FieldType.INTEGER, required=False)],
+    )
+    grid = [["id", "n"], [1, 10], [2, ""], [3, 9], [4, 10]]
+    db, conn = manager(grid, schema)
+
+    async def ids(sort):
+        return [row["id"] for row in await db.read(sort=sort)]
+
+    assert await ids("n") == [3, 1, 4, 2]
+    assert await ids("-n") == [1, 4, 3, 2]
+    assert await ids(["-n", "-id"]) == [4, 1, 3, 2]
+    conn.grid = [*grid, [5, "abc"]]
+    assert await ids("n") == [3, 1, 4, 5, 2]
+
+
+async def test_in_and_nin_filters_on_a_json_column():
+    schema = Schema(
+        "t", [Field("id", FieldType.INTEGER), Field("tags", FieldType.JSON, required=False)]
+    )
+    db, _ = manager([["id", "tags"], [1, "[1, 2]"], [2, "5"], [3, ""]], schema)
+    assert [row["id"] for row in await db.read({"tags": {"$in": [5, 6]}})] == [2]
+    assert [row["id"] for row in await db.read({"tags": {"$in": [[1, 2]]}})] == [1]
+    assert [row["id"] for row in await db.read({"tags": {"$nin": [5, 6]}})] == [1, 3]
+
+
+async def test_rows_under_a_blank_header_row_are_not_records():
+    db, _ = manager([[], [1, 20]])
+    assert await db.read() == []
+    assert await db.count() == 0
 
 
 async def test_get_requires_a_usable_key():

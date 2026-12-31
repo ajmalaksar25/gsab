@@ -1,14 +1,15 @@
 """Internal row encoding, filtering, sorting and uniqueness helpers."""
 
+import contextlib
 import itertools
 import json
 import operator
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import cmp_to_key
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..exceptions.custom_exceptions import (
     DuplicateKeyError,
@@ -16,7 +17,7 @@ from ..exceptions.custom_exceptions import (
     NotFoundError,
     ValidationError,
 )
-from .schema import Field, FieldType, Schema
+from .schema import _CONVERTERS, Field, FieldType, Schema
 
 _OPERATORS = (
     "$eq",
@@ -112,7 +113,11 @@ def _match_op(actual: Any, op: str, target: Any) -> bool:
 def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
     if op in ("$in", "$nin"):
         if isinstance(target, (list, tuple, set, frozenset)):
-            return [_typed_operand(schema, field, "$eq", item) for item in target]
+            items = [_typed_operand(schema, field, "$eq", item) for item in target]
+            if field.field_type != FieldType.JSON:  # the only cells that may not be hashable
+                with contextlib.suppress(TypeError):
+                    return frozenset(items)
+            return items
         return target
     is_order = op in ("$gt", "$gte", "$lt", "$lte")
     if (
@@ -202,53 +207,102 @@ def encode_cell(schema: Schema, encryptor, field: Field, value: Any) -> Any:
     return value
 
 
-def decode_cell(schema: Schema, encryptor, field: Field, value: Any) -> Any:
-    """Decrypt and convert one raw cell to the field's Python type."""
-    if value is None or value == "":
-        return None
-    if field.encrypted:
-        if encryptor is None:
-            raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
-        try:
+def _can_fail(field: Field) -> bool:
+    """Whether decoding a cell of this field can raise, rather than fall back to its text."""
+    return field.encrypted or field.field_type == FieldType.BOOLEAN
+
+
+def cell_decoder(encryptor, field: Field) -> Callable[[Any], Any]:
+    """Return a function that decrypts and converts one raw cell of ``field``."""
+    convert = _CONVERTERS.get(field.field_type, str)
+    encrypted, is_boolean = field.encrypted, field.field_type == FieldType.BOOLEAN
+
+    def decode(value: Any) -> Any:
+        if value is None or value == "":
+            return None
+        if encrypted:
+            if encryptor is None:
+                raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
             value = encryptor.decrypt(value)
-        except EncryptionError:
-            raise
-        except Exception as e:
-            raise EncryptionError(f"Failed to decrypt field '{field.name}'.") from e
-    try:
-        return schema._convert_value(value, field.field_type)
-    except ValidationError:
-        if field.field_type == FieldType.BOOLEAN:
-            raise
-        return str(value)
+        try:
+            return convert(value)
+        except Exception:
+            if is_boolean:
+                raise
+            return str(value)
+
+    return decode
 
 
-def decode_grid_records(
+class GridColumn(NamedTuple):
+    """A sheet column that holds a schema field."""
+
+    index: int
+    name: str
+    can_fail: bool
+    decode: Callable[[Any], Any]
+
+
+class GridRow(NamedTuple):
+    """A matching row: its 0-based sheet row, raw cells, and the fields decoded so far."""
+
+    index: int
+    cells: list[Any]
+    decoded: dict[str, Any]
+
+
+def grid_columns(
+    headers: Sequence[Any], field_map: Mapping[str, Field], encryptor
+) -> list[GridColumn]:
+    """Return the columns that hold a schema field, in sheet order."""
+    names = ["" if header is None else str(header) for header in headers]
+    return [
+        GridColumn(
+            index, name, _can_fail(field_map[name]), cell_decoder(encryptor, field_map[name])
+        )
+        for index, name in enumerate(names)
+        if name in field_map
+    ]
+
+
+def scan_grid(
     values: list[list[Any]],
-    field_map: Mapping[str, Field],
-    decoder: Callable[[Field, Any], Any],
-    filters: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Decode grid rows and attach the 0-based sheet row index used by writes."""
-    if not values or not values[0]:
-        return []
-    headers = values[0]
-    records = []
-    for row_index, row in enumerate(values[1:], start=1):
-        if all(cell in (None, "") for cell in row):
+    columns: list[GridColumn],
+    filters: dict[str, Any],
+    fields: Iterable[str] = (),
+) -> Iterator[GridRow]:
+    """Yield each row that matches, with the filter's fields and ``fields`` decoded.
+
+    Fields that can fail to decode are decoded in every row, so an unreadable cell is
+    reported even when its row does not match.
+    """
+    first = {*filter_fields(filters), *fields}
+    early = [
+        (column.index, column.name, column.decode)
+        for column in columns
+        if column.can_fail or column.name in first
+    ]
+    width = len(values[0]) if values else 0
+    if not width:
+        return  # no header, so no records
+    for row_index, cells in enumerate(values[1:], start=1):
+        if not any(cells) and all(cell in (None, "") for cell in cells):
             continue  # a cleared row is not a record
-        row_data = row + [""] * (len(headers) - len(row))
-        record = {}
-        for header, value in zip(headers, row_data, strict=False):
-            header_key = str(header) if header is not None else ""
-            field = field_map.get(header_key)
-            if field:
-                record[header_key] = decoder(field, value)
-        record["_row_index"] = row_index
-        if filters and not matches_filters(record, filters):
-            continue
-        records.append(record)
-    return records
+        if len(cells) < width:
+            cells = cells + [""] * (width - len(cells))
+        decoded = {name: decode(cells[index]) for index, name, decode in early}
+        if not filters or matches_filters(decoded, filters):
+            yield GridRow(row_index, cells, decoded)
+
+
+def build_record(
+    columns: list[GridColumn], cells: list[Any], decoded: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Return one row's values for ``columns``, decoding those not ``decoded`` yet."""
+    return {
+        name: decoded[name] if name in decoded else decode(cells[index])
+        for index, name, _, decode in columns
+    }
 
 
 def select_tab_properties(
@@ -357,13 +411,13 @@ def compare_scalar(left: Any, right: Any) -> int:
         return (left_text > right_text) - (left_text < right_text)
 
 
-def sort_records(records: list[dict[str, Any]], keys: list[tuple[str, bool]]) -> None:
+def sort_rows(rows: list[GridRow], keys: list[tuple[str, bool]]) -> list[GridRow]:
     """Stable multi-key sort; None values always sort last, even descending."""
 
-    def compare(left: dict[str, Any], right: dict[str, Any]) -> int:
+    def compare(left: GridRow, right: GridRow) -> int:
         for name, descending in keys:
-            left_value = left.get(name)
-            right_value = right.get(name)
+            left_value = left.decoded.get(name)
+            right_value = right.decoded.get(name)
             if left_value is None or right_value is None:
                 if left_value is None and right_value is None:
                     continue
@@ -373,29 +427,21 @@ def sort_records(records: list[dict[str, Any]], keys: list[tuple[str, bool]]) ->
                 return -result if descending else result
         return 0
 
-    records.sort(key=cmp_to_key(compare))
-
-
-def update_field_cells(
-    schema: Schema,
-    columns: Mapping[str, int],
-    row_index: int,
-    changes: dict[str, Any],
-    encode: Callable[[Field, Any], Any],
-) -> list[dict[str, Any]]:
-    """Build one batchUpdate data item per changed field of a row."""
-    data = []
-    for field in schema.fields:
-        if field.name not in changes:
-            continue
-        cell = f"{_col_letter(columns[field.name])}{row_index + 1}"
-        data.append(
-            {
-                "range": f"{_quote_tab(schema.name)}!{cell}",
-                "values": [[encode(field, changes[field.name])]],
-            }
-        )
-    return data
+    ordered = rows
+    try:
+        for name, descending in reversed(keys):
+            # None is last either way, so its flag flips with the direction.
+            ordered = sorted(
+                ordered,
+                key=lambda row, name=name, descending=descending: (
+                    (row.decoded.get(name) is None) != descending,
+                    row.decoded.get(name),
+                ),
+                reverse=descending,
+            )
+    except TypeError:  # values of different types: compare those as text
+        return sorted(rows, key=cmp_to_key(compare))
+    return ordered
 
 
 def materialize_unique_defaults(schema: Schema, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -421,45 +467,21 @@ class PlannedWrite:
     context: str = "update"
 
 
-def _resolved_unique(schema: Schema, field: Field, raw: Any) -> tuple[bool, Any]:
-    if raw is None and field.has_default:
-        raw = field.resolve_default()
-    if raw in (None, ""):
-        return False, None
-    return True, schema._convert_value(raw, field.field_type)
-
-
-def _write_tokens(index: int, write: PlannedWrite) -> tuple[Any, ...]:
-    if write.insert:
-        return (("insert", index),)
-    return write.targets
-
-
 def _unique_assignments(
-    schema: Schema,
-    fields: list[Field],
-    writes: Sequence[PlannedWrite],
-) -> list[tuple[Field, Any, tuple[Any, ...], PlannedWrite]]:
+    schema: Schema, field: Field, writes: Sequence[PlannedWrite]
+) -> list[tuple[Any, tuple[Any, ...], PlannedWrite]]:
+    """Return ``(typed value or None, target rows, write)`` for each write that sets ``field``."""
     assignments = []
     for index, write in enumerate(writes):
-        tokens = _write_tokens(index, write)
-        for field in fields:
-            if field.name not in write.values:
-                continue
-            present, typed = _resolved_unique(schema, field, write.values[field.name])
-            assignments.append((field, typed if present else None, tokens, write))
+        if field.name not in write.values:
+            continue
+        typed = write.values[field.name]
+        if typed is None:
+            typed = field.resolve_default()
+        typed = None if typed in (None, "") else schema._convert_value(typed, field.field_type)
+        tokens = (("insert", index),) if write.insert else write.targets
+        assignments.append((typed, tokens, write))
     return assignments
-
-
-def _final_unique_rows(
-    existing: list[dict[str, Any]],
-    assignments: list[tuple[Field, Any, tuple[Any, ...], PlannedWrite]],
-) -> dict[Any, dict[str, Any]]:
-    final = {row["_row_index"]: dict(row) for row in existing}
-    for field, typed, tokens, _write in assignments:
-        for token in tokens:
-            final.setdefault(token, {})[field.name] = typed
-    return final
 
 
 def _multi_target_error(field: Field, count: int, context: str) -> DuplicateKeyError:
@@ -496,16 +518,6 @@ def _identity_key(value: Any) -> Any:
     return value
 
 
-def _final_value_index(field: Field, final: dict[Any, dict[str, Any]]) -> dict[Any, list[Any]]:
-    values = {}
-    for token, row in final.items():
-        value = row.get(field.name)
-        if value in (None, ""):
-            continue
-        values.setdefault(_identity_key(value), []).append(token)
-    return values
-
-
 def _duplicate_batch_error(field: Field, typed: Any, context: str) -> DuplicateKeyError:
     if context == "insert":
         return DuplicateKeyError(
@@ -527,13 +539,23 @@ def _duplicate_conflict_error(field: Field, typed: Any, context: str) -> Duplica
 
 def _check_field_assignments(
     field: Field,
-    assignments: list[tuple[Field, Any, tuple[Any, ...], PlannedWrite]],
-    final: dict[Any, dict[str, Any]],
+    assignments: list[tuple[Any, tuple[Any, ...], PlannedWrite]],
+    existing: Mapping[int, Mapping[str, Any]],
 ) -> None:
+    final = {index: row.get(field.name) for index, row in existing.items()}
+    written = set()
+    for typed, tokens, _ in assignments:
+        final.update(dict.fromkeys(tokens, typed))
+        if typed is not None:
+            written.add(_identity_key(typed))
+    holders: dict[Any, list[Any]] = {}
+    for token, value in final.items():
+        if value not in (None, "") and (key := _identity_key(value)) in written:
+            holders.setdefault(key, []).append(token)
+
     seen = set()
-    final_values = _final_value_index(field, final)
-    for assignment_field, typed, tokens, write in assignments:
-        if assignment_field is not field or typed is None:
+    for typed, tokens, write in assignments:
+        if typed is None:
             continue
         if len(tokens) > 1:
             raise _multi_target_error(field, len(tokens), write.context)
@@ -541,25 +563,26 @@ def _check_field_assignments(
         if key in seen:
             raise _duplicate_batch_error(field, typed, write.context)
         seen.add(key)
-        own_rows = set(tokens)
-        if any(token not in own_rows for token in final_values.get(key, [])):
+        if any(token not in tokens for token in holders.get(key, [])):
             raise _duplicate_conflict_error(field, typed, write.context)
 
 
 def validate_final_uniqueness(
     schema: Schema,
-    existing: list[dict[str, Any]],
+    existing: Mapping[int, Mapping[str, Any]],
     writes: Sequence[PlannedWrite],
     *,
-    exclude_fields: set[str] | None = None,
+    exclude_fields: Collection[str] = (),
 ) -> None:
-    """Validate uniqueness against the final row state produced by planned writes."""
-    excluded = exclude_fields or set()
-    fields = [field for field in schema.unique_fields if field.name not in excluded]
-    if not fields or not writes:
-        return
-    assignments = _unique_assignments(schema, fields, writes)
-    final = _final_unique_rows(existing, assignments)
+    """Validate uniqueness against the final row state produced by planned writes.
 
-    for field in fields:
-        _check_field_assignments(field, assignments, final)
+    ``existing`` maps each sheet row index to a record holding at least the unique fields.
+    """
+    checks = [
+        (field, _unique_assignments(schema, field, writes))
+        for field in schema.unique_fields
+        if field.name not in exclude_fields
+    ]
+    for field, assignments in checks:
+        if assignments:
+            _check_field_assignments(field, assignments, existing)

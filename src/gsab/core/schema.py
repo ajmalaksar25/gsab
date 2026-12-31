@@ -24,6 +24,8 @@ _GVIZ_DATE = re.compile(
 
 def _parse_gviz_date(value: str) -> date | None:
     """Parse gviz's Date(...) literal (its month is 0-indexed) into date/datetime."""
+    if "Date(" not in value:
+        return None
     match = _GVIZ_DATE.fullmatch(value.strip())
     if not match:
         return None
@@ -48,6 +50,9 @@ class FieldType(Enum):
     DATETIME = "datetime"
     JSON = "json"
     ENCRYPTED = "encrypted"
+
+    # Enum hashes a member's name in Python code, on every converter lookup.
+    __hash__ = object.__hash__
 
 
 @dataclass
