@@ -8,7 +8,13 @@ from gsab import AccessPolicy, Field, FieldType, Schema, SheetManager
 from gsab.core.sheet_manager import _col_letter, _quote_tab
 from gsab.exceptions import APIError, NotFoundError, PolicyError, ValidationError
 from gsab.exceptions import ConnectionError as GSABConnectionError
-from tests.conftest import FakeConnection, Request, full_schema, manager, pk_schema
+from tests.conftest import (
+    FakeConnection,
+    Request,
+    full_schema,
+    manager,
+    pk_schema,
+)
 
 
 def wide_schema(tab="t", count=28):
@@ -246,6 +252,11 @@ async def test_delete_sheet_fallback_clears_columns_the_schema_does_not_have(mon
     monkeypatch.setattr(db, "_drive", lambda: FakeDrive(fail_delete=True))
     await db.delete_sheet(confirm=True)
     assert conn.cleared == ["'t'!A2:D"]
+
+    db, conn = manager([[], [1, 2, 3, 4, 5]])
+    monkeypatch.setattr(db, "_drive", lambda: FakeDrive(fail_delete=True))
+    await db.delete_sheet(confirm=True)
+    assert conn.cleared == ["'t'!A2:E"]
 
 
 async def test_drive_client_is_built_off_loop_once_and_reused(monkeypatch):
