@@ -285,6 +285,23 @@ async def test_encrypted_date_datetime_round_trip_and_decrypt_failure():
         db._decode_value(schema.get_field("day"), "not-ciphertext")
 
 
+async def test_any_failure_of_a_custom_encryptor_names_the_field():
+    class Broken:
+        def decrypt(self, value):
+            raise KeyError(value)
+
+    schema = Schema(
+        "t", [Field("id", FieldType.INTEGER), Field("s", FieldType.STRING, encrypted=True)]
+    )
+    key = Fernet.generate_key().decode()
+    conn = FakeConnection([["id", "s"], [1, "x"]])
+    db = SheetManager(conn, schema, encryption_key=key, sheet_id="SHEET")
+    db.encryptor = Broken()
+    with pytest.raises(EncryptionError, match="Failed to decrypt field 's'") as caught:
+        await db.read()
+    assert isinstance(caught.value.__cause__, KeyError)
+
+
 async def test_update_rejects_invalid_or_unknown_input_before_any_write():
     db, conn = unique_db()
     calls = [

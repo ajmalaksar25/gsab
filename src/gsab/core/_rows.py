@@ -212,7 +212,12 @@ def cell_decoder(encryptor, field: Field) -> Callable[[Any], Any]:
         if encrypted:
             if encryptor is None:
                 raise EncryptionError(f"Field '{field.name}' requires an encryption key.")
-            value = encryptor.decrypt(value)
+            try:
+                value = encryptor.decrypt(value)
+            except EncryptionError:
+                raise
+            except Exception as e:
+                raise EncryptionError(f"Failed to decrypt field '{field.name}'.") from e
         try:
             return convert(value)
         except Exception:
