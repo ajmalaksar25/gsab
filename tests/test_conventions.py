@@ -85,11 +85,13 @@ def test_release_tag_matches_the_version():
 
 
 def git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    """Run git without the developer's own global gitignore."""
+    command = ["git", "-c", "core.excludesFile=", *args]
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
 
 
 @pytest.mark.skipif(not (ROOT / ".git").exists(), reason="needs the git checkout")
-def test_secret_files_stay_out_of_git():
+def test_secret_files_stay_out_of_git(tmp_path):
     names = [
         "client_secret.json",
         "client_secret_123.apps.googleusercontent.com.json",
@@ -99,10 +101,16 @@ def test_secret_files_stay_out_of_git():
         "token.pickle",
         ".env",
     ]
-    exposed = [name for name in names if git("check-ignore", "-q", "--no-index", name).returncode]
+    # A bare git dir has no .git/info/exclude, so only the repository's .gitignore counts.
+    git("init", "-q", "--bare", "--template=", str(tmp_path))
+    check = (f"--git-dir={tmp_path}", "--work-tree=.", "check-ignore", "-q", "--no-index")
+    exposed = [name for name in names if git(*check, name).returncode]
     assert not exposed, f"Add a pattern to .gitignore that covers: {exposed}"
-    tracked = git("ls-files", "-ci", "--exclude-standard").stdout.split()
-    assert not tracked, f"Untrack with `git rm --cached` (and revoke any secret in): {tracked}"
+    tracked = git("ls-files", "-ci", "--exclude-per-directory=.gitignore")
+    assert tracked.returncode == 0, tracked.stderr
+    assert not tracked.stdout, (
+        f"Untrack with `git rm --cached` (and revoke any secret in): {tracked.stdout.split()}"
+    )
 
 
 def test_claude_md_only_imports():
