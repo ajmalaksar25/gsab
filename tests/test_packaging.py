@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -39,6 +40,29 @@ def test_build_artifacts_include_py_typed_and_exclude_demo_videos(tmp_path):
         assert "gsab/py.typed" in wheel.namelist()
     with tarfile.open(sdists[0]) as sdist:
         assert not any("examples/realtime-demo/video/" in name for name in sdist.getnames())
+
+
+def test_bundled_oauth_client_reaches_the_sdist_and_the_wheel_built_from_it(tmp_path):
+    pytest.importorskip("hatchling")
+    project = tmp_path / "project"
+    shutil.copytree(ROOT / "src", project / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in (".gitignore", "pyproject.toml", "README.md", "LICENSE.md"):
+        shutil.copy(ROOT / name, project)
+    (project / "src/gsab/auth/client_secret.json").write_text("{}", encoding="utf-8")
+
+    def build(target, source):
+        command = [sys.executable, "-m", "hatchling", "build", "-t", target, "-d", str(tmp_path)]
+        subprocess.run(command, cwd=source, capture_output=True, check=True)
+
+    advice = "list client_secret.json in [tool.hatch.build].artifacts, not under one target"
+    build("sdist", project)
+    with tarfile.open(next(tmp_path.glob("*.tar.gz"))) as sdist:
+        names = sdist.getnames()
+        assert any(name.endswith("/gsab/auth/client_secret.json") for name in names), advice
+        sdist.extractall(tmp_path / "sdist", filter="data")
+    build("wheel", next((tmp_path / "sdist").iterdir()))
+    with zipfile.ZipFile(next(tmp_path.glob("*.whl"))) as wheel:
+        assert "gsab/auth/client_secret.json" in wheel.namelist(), advice
 
 
 def test_dependency_and_ci_release_guardrails():
