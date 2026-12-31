@@ -7,8 +7,6 @@ from typing import Any
 from ..core.policy import AccessPolicy
 from ..exceptions import PolicyError
 
-# The operations the probe can simulate, in a sensible menu order. Reads first so it is
-# obvious that a read-only policy still lets them through.
 OPERATIONS = [
     "read",
     "query",
@@ -24,7 +22,6 @@ OPERATIONS = [
     "delete_sheet",
 ]
 
-# Ops that mutate — gated by ``read_only``. Mirrors ``ensure_writable`` in SheetManager.
 WRITE_OPS = {
     "insert",
     "upsert",
@@ -37,7 +34,6 @@ WRITE_OPS = {
     "unshare",
     "delete_sheet",
 }
-# Ops gated by ``confirm_destructive`` (need ``confirm=True``).
 DESTRUCTIVE_OPS = {"delete", "delete_sheet"}
 
 
@@ -54,8 +50,6 @@ def probe(
     try:
         if op in WRITE_OPS:
             policy.ensure_writable(op)
-        # The allowlist applies to any op bound to an existing sheet; a create makes a new
-        # one that is exempt.
         if op != "create_sheet" and sheet_id:
             policy.ensure_sheet_allowed(sheet_id)
         if op in DESTRUCTIVE_OPS:

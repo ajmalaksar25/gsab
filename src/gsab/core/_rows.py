@@ -102,7 +102,7 @@ def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
     if op in ("$in", "$nin"):
         if isinstance(target, (list, tuple, set, frozenset)):
             items = [_typed_operand(schema, field, "$eq", item) for item in target]
-            if field.field_type != FieldType.JSON:  # the only cells that may not be hashable
+            if field.field_type != FieldType.JSON:
                 with contextlib.suppress(TypeError):
                     return frozenset(items)
             return items
@@ -117,7 +117,7 @@ def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
     try:
         return schema._convert_value(target, field.field_type)
     except ValidationError:
-        return target  # e.g. 1.5 or "abc" against an integer column: equals nothing
+        return target
 
 
 def _or_branches(cond: Any) -> Sequence[dict[str, Any]]:
@@ -272,10 +272,10 @@ def scan_grid(
     ]
     width = len(values[0]) if values else 0
     if not width:
-        return  # no header, so no records
+        return
     for row_index, cells in enumerate(values[1:], start=1):
         if not any(cells) and all(cell in (None, "") for cell in cells):
-            continue  # a cleared row is not a record
+            continue
         if len(cells) < width:
             cells = cells + [""] * (width - len(cells))
         decoded = {name: decode(cells[index]) for index, name, decode in early}
@@ -418,7 +418,6 @@ def sort_rows(rows: list[GridRow], keys: list[tuple[str, bool]]) -> list[GridRow
     ordered = rows
     try:
         for name, descending in reversed(keys):
-            # None is last either way, so its flag flips with the direction.
             ordered = sorted(
                 ordered,
                 key=lambda row, name=name, descending=descending: (
@@ -427,7 +426,7 @@ def sort_rows(rows: list[GridRow], keys: list[tuple[str, bool]]) -> list[GridRow
                 ),
                 reverse=descending,
             )
-    except TypeError:  # values of different types: compare those as text
+    except TypeError:
         return sorted(rows, key=cmp_to_key(compare))
     return ordered
 

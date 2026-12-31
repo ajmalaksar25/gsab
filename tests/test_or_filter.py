@@ -10,7 +10,6 @@ from gsab.exceptions import PolicyError, ValidationError
 from gsab.mcp.server import build_server
 from tests.conftest import FakeConnection
 
-# sheet row index:      1..6 (row 0 is the header)
 GRID = [
     ["id", "status", "age", "active", "day"],
     [1, "open", 20, True, "2026-01-10"],
@@ -18,30 +17,30 @@ GRID = [
     [3, "done", 40, True, ""],
     [4, "open", 50, False, "2026-03-10"],
     [5, "", 60, "", "2026-04-10"],
-    ["", "", "", "", ""],  # a cleared row never matches
+    ["", "", "", "", ""],
 ]
 
 FILTERS = [
     ({"$or": [{"id": 1}, {"id": 3}]}, [1, 3]),
-    ({"$or": [{"id": 1}, {"id": 3}], "status": "open"}, [1]),  # AND with the sibling
+    ({"$or": [{"id": 1}, {"id": 3}], "status": "open"}, [1]),
     ({"status": "open", "$or": [{"age": {"$gt": 30}}, {"active": True}]}, [1, 4]),
     ({"$or": [{"id": 1, "status": "done"}, {"id": 3, "status": "done"}]}, [3]),
-    ({"$or": [{"$or": [{"id": 1}, {"id": 2}], "active": False}, {"id": 5}]}, [2, 5]),  # nested
+    ({"$or": [{"$or": [{"id": 1}, {"id": 2}], "active": False}, {"id": 5}]}, [2, 5]),
     ({"$or": []}, []),
     ({"$or": [], "status": "open"}, []),
-    ({"$or": [{"age": None}, {"status": None}]}, [2, 5]),  # blank cells
-    ({"$or": [{"age": {"$lt": 30}}, {"day": None}]}, [1, 3]),  # a blank is not < 30
+    ({"$or": [{"age": None}, {"status": None}]}, [2, 5]),
+    ({"$or": [{"age": {"$lt": 30}}, {"day": None}]}, [1, 3]),
     ({"$or": [{"id": "4"}, {"active": "false", "id": {"$in": ["2", "3"]}}]}, [2, 4]),
     ({"$or": [{"day": date(2026, 1, 10)}, {"day": {"$gte": "2026-04-01"}}]}, [1, 5]),
     ({"$or": [{"status": 'o\'pen "x" \\'}, {"status": {"$contains": "on"}}]}, [3]),
-    ({"$or": [{"nope": 1}, {"id": 1}]}, [1]),  # read() treats an unknown field as blank
+    ({"$or": [{"nope": 1}, {"id": 1}]}, [1]),
 ]
 
 BAD = [
     {"$or": {"id": 1}},
     {"$or": None},
     {"$or": "id"},
-    {"$or": [None]},  # would otherwise mean "every row"
+    {"$or": [None]},
     {"$or": [{"id": 1}, "id"]},
     {"$or": [{"$or": {"id": 1}}]},
 ]
@@ -85,7 +84,6 @@ async def test_read_count_and_find_one(filters, ids):
     assert (found["id"] if found else None) == (ids[0] if ids else None)
 
 
-# Sheet row index equals id in GRID, so the expected rows are the expected ids.
 WRITE_FILTERS = [case for case in FILTERS if "nope" not in str(case[0])]
 
 
@@ -106,7 +104,7 @@ async def test_update_writes_exactly_the_matching_rows(filters, ids):
 @pytest.mark.parametrize(
     "filters",
     [
-        {"$or": [{"typo": {"$ne": 1}}]},  # would match, and delete, every row
+        {"$or": [{"typo": {"$ne": 1}}]},
         {"$or": [{"id": 1}, {"$or": [{"typo": None}]}]},
     ],
 )
@@ -125,7 +123,7 @@ async def test_writes_reject_an_unknown_field_inside_or(filters):
         None,
         {},
         {"$or": [{}]},
-        {"$or": [{"id": 1}, {}]},  # one blank condition makes the whole $or match every row
+        {"$or": [{"id": 1}, {}]},
         {"$or": [{"$or": [{}]}]},
         {"id": {}},
         {"$or": [{"id": 1}, {"id": {}}]},
@@ -138,7 +136,7 @@ async def test_writes_need_a_condition(filters):
     with pytest.raises(ValidationError, match="would update every row"):
         await db.update(filters, {"status": "x"})
     assert conn.batched == [] and conn.value_batches == []
-    assert len(await db.read(filters)) == len(await db.read())  # reading is unchanged
+    assert len(await db.read(filters)) == len(await db.read())
 
 
 async def test_a_blank_branch_beside_a_condition():
@@ -148,13 +146,12 @@ async def test_a_blank_branch_beside_a_condition():
 
 
 async def test_every_row_on_purpose():
-    every = [1, 2, 3, 4, 5]  # including rows with blank cells
+    every = [1, 2, 3, 4, 5]
     db, conn = database()
     assert await db.update_all({"status": "x"}) == 5
     assert updated_cells(conn) == [f"'t'!B{row + 1}" for row in every]
     assert await db.delete_all() == 5
     assert deleted_rows(conn) == every
-    # A spare row first (Google keeps one unfrozen row), then one range without the header.
     assert [next(iter(r)) for r in conn.batched[0]["requests"]] == [
         "appendDimension",
         "deleteDimension",
@@ -213,7 +210,7 @@ async def test_mcp_tools_take_or_filters():
     tools = server._gsab_tools
     read = tools["read"][1]
     _, _, update, delete, _, _ = tools["write"]
-    either = {"$or": [{"id": 1}, {"id": 2}], "status": "open"}  # numbers against text columns
+    either = {"$or": [{"id": 1}, {"id": 2}], "status": "open"}
     assert await read("S", either) == [{"id": "1", "status": "open"}]
     assert await update("S", either, {"status": "x"}) == "updated 1 row(s)"
     assert updated_cells(conn) == ["'t'!B2"]

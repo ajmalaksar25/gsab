@@ -31,7 +31,7 @@ def _parse_gviz_date(value: str) -> date | None:
     if not match:
         return None
     year, month, day, hour, minute, second, millisecond = match.groups()
-    month_number = int(month) + 1  # JavaScript/gviz months are 0-indexed.
+    month_number = int(month) + 1
     if hour is None:
         return date(int(year), month_number, int(day))
     microsecond = int(millisecond or 0) * 1000

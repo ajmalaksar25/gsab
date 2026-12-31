@@ -18,11 +18,8 @@ from platformdirs import user_config_dir
 from ..exceptions.custom_exceptions import AuthError
 from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
 
-# Easy mode (default): non-sensitive. GSAB only touches the sheets it creates or
-# the user explicitly opens — no app-verification wall, no scary consent screen.
 DEFAULT_SCOPES = ("https://www.googleapis.com/auth/drive.file",)
 
-# DIY / "connect my existing sheets": broader, sensitive+restricted scopes. Opt-in.
 FULL_SCOPES = (
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive",
@@ -99,7 +96,7 @@ def _write_private(path: Path, text: str) -> None:
             os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
             temp_file.write(text)
-        fd = -1  # os.fdopen's context manager owns and closes the descriptor now.
+        fd = -1
         os.replace(temp_name, path)
         os.chmod(path, 0o600)
     except Exception:
@@ -144,8 +141,6 @@ def _scope_covers(granted: str, required: str) -> bool:
     """Whether one granted OAuth scope semantically covers a required scope."""
     if granted == required:
         return True
-    # The broad Drive scope includes access to files created/opened by the app; treat it
-    # as covering the narrower drive.file scope rather than forcing a redundant login.
     return (
         required == "https://www.googleapis.com/auth/drive.file"
         and granted == "https://www.googleapis.com/auth/drive"
@@ -157,7 +152,7 @@ def _validate_cached_scopes(creds: Credentials, scopes: Sequence[str] | None) ->
     granted_value = getattr(creds, "scopes", None) or []
     granted = set(granted_value.split()) if isinstance(granted_value, str) else set(granted_value)
     if not granted:
-        return  # Very old token files may not record scopes; refreshing remains the check.
+        return
     missing = [
         required
         for required in _scopes(scopes)
@@ -288,8 +283,6 @@ def login(
     creds = flow.run_local_server(port=0, open_browser=not no_browser)
     _save(creds)
     if secrets == _bundled_client_secret():
-        # gsab-js signs in with this copy. It is not client_secret.json, which
-        # _client_secrets() prefers: an old copy there would outlive a rotated client.
         with contextlib.suppress(OSError):
             _write_private(CONFIG_DIR / "bundled_client.json", json.dumps(config))
     return creds

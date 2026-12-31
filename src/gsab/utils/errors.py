@@ -30,10 +30,8 @@ from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionErro
 
 logger = logging.getLogger(__name__)
 
-# Statuses worth retrying: rate limiting and transient server errors.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
-# OSError covers dropped connections, timeouts, TLS failures and an unreachable network.
 _RETRYABLE_NETWORK = (
     OSError,
     TransportError,
@@ -41,11 +39,6 @@ _RETRYABLE_NETWORK = (
     httplib2.ServerNotFoundError,
 )
 
-# googleapiclient request objects share an httplib2.Http instance, which is not safe
-# to drive concurrently from worker threads. Real authorized requests get a per-call
-# AuthorizedHttp (the pattern recommended by google-api-python-client). Plain test doubles
-# have no shared transport to protect; the lock only covers a real unauthenticated
-# httplib2 transport.
 _EXECUTE_THREAD_LOCK = threading.Lock()
 
 
@@ -169,8 +162,6 @@ def to_gsab_error(error: HttpError) -> GSABError:
 async def _backoff(
     op: str, why: object, attempt: int, retries: int, base_delay: float, retry_after: float = 0.0
 ) -> None:
-    # Exponential backoff plus bounded random jitter avoids a thundering herd. A
-    # Retry-After header is a floor, never shortened by the exponential calculation.
     delay = max(base_delay * 2**attempt, retry_after) + random.uniform(0, base_delay)
     logger.warning(
         "Google API %s failed (%s); retry %d/%d in %.1fs", op, why, attempt + 1, retries, delay

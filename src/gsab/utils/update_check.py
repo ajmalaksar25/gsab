@@ -9,7 +9,7 @@ import urllib.request
 from ..auth.resolver import CONFIG_DIR
 
 _CACHE = CONFIG_DIR / "update_check.json"
-_INTERVAL = 86400  # seconds — check PyPI at most once a day
+_INTERVAL = 86400
 _PYPI = "https://pypi.org/pypi/gsab/json"
 _TIMEOUT = 1.5
 
@@ -59,7 +59,7 @@ def _write_cache(latest: str) -> None:
 
 def _fetch_latest() -> str:
     req = urllib.request.Request(_PYPI, headers={"User-Agent": "gsab-update-check"})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310  # nosec B310
+    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # nosec B310
         return json.loads(r.read())["info"]["version"]
 
 
@@ -73,7 +73,6 @@ def latest_version() -> str | None:
     try:
         latest = _fetch_latest()
     except Exception:
-        # Remember we tried (keep the old value) so we don't hammer PyPI when offline.
         _write_cache(cache.get("latest", ""))
         return cache.get("latest") or None
     _write_cache(latest)

@@ -11,7 +11,6 @@ from typing import Any
 
 from ..exceptions.custom_exceptions import PolicyError, ValidationError
 
-# Share roles in increasing privilege; used to cap share() at ``max_share_role``.
 _ROLE_RANK = {"reader": 0, "commenter": 1, "writer": 2}
 _ROLE_ALIASES = {
     "viewer": "reader",
@@ -46,9 +45,6 @@ class AccessPolicy:
     on_activity: Callable[[dict[str, Any]], None] | None = None
 
     def __post_init__(self) -> None:
-        # Normalize + validate the role fields up front (aliases like 'editor' -> 'writer'),
-        # so every consumer — save/load, the MCP server, the TUI's role selectors — only ever
-        # sees the canonical reader/commenter/writer. A bad role fails loudly here.
         self.default_share_role = _norm_role(self.default_share_role)
         self.max_share_role = _norm_role(self.max_share_role)
         if _ROLE_RANK[self.default_share_role] > _ROLE_RANK[self.max_share_role]:
@@ -64,8 +60,6 @@ class AccessPolicy:
             raise ValidationError(
                 "allowed_sheets must be None or a list of spreadsheet id strings."
             )
-
-    # --- checks (raise PolicyError when an action is blocked) ----------------
 
     def ensure_writable(self, op: str) -> None:
         """Raise ``PolicyError`` if the policy is read-only."""
@@ -106,13 +100,8 @@ class AccessPolicy:
             with contextlib.suppress(Exception):
                 self.on_activity(event)
 
-    # --- the shareable profile file form -------------------------------------
-
     def save(self, path: str) -> None:
         """Write the policy to a JSON profile (the ``on_activity`` hook is not stored)."""
-        # Build the dict field-by-field rather than via dataclasses.asdict(): asdict deep-
-        # copies every field first, and on_activity can be a bound method of a UI object
-        # (e.g. the TUI) that isn't deep-copyable. The stored fields are all JSON-native.
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "on_activity"}
         Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 

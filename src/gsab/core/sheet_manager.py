@@ -81,7 +81,7 @@ class SheetManager:
         self.schema = schema
         self._sheet_id = None
         self._tab_id_cache: dict[tuple[str, str], int] = {}
-        self._headers: list[Any] = []  # row 1 as last read; empty until then
+        self._headers: list[Any] = []
         self._drive_service = None
         self._drive_lock = threading.Lock()
         self.policy = policy or AccessPolicy()
@@ -111,8 +111,6 @@ class SheetManager:
 
     @sheet_id.setter
     def sheet_id(self, value: str | None) -> None:
-        # Tab ids and headers belong to one spreadsheet. Changing the binding must never
-        # reuse metadata fetched for the previous one.
         if value != self._sheet_id:
             self._tab_id_cache.clear()
             self._headers = []
@@ -169,7 +167,6 @@ class SheetManager:
         values = result.get("values") or []
         self._headers = [str(header) for header in values[0]] if values else []
         if self._headers:
-            # Columns with data but no header still count towards the tab's right end.
             width = max(len(row) for row in values)
             self._headers += [None] * (width - len(self._headers))
         return values
@@ -186,7 +183,7 @@ class SheetManager:
         """Return each field's live column, first adding the headers the tab lacks."""
         if self._headers and not self._field_map.keys() <= set(self._headers):
             await self._read_values()
-        headers = self._headers  # other tasks may re-read it while this one awaits
+        headers = self._headers
         missing = [name for name in self._field_map if name not in headers]
         if missing:
             await self._ensure_width(len(headers) + len(missing))
@@ -251,8 +248,6 @@ class SheetManager:
                 {
                     "properties": {
                         "title": self.schema.name,
-                        # Sheets default to 26 columns; size wide grids up front so schemas
-                        # beyond Z accept writes, with two spare columns for chart anchoring.
                         "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
                     },
                     "data": [{"rowData": {"values": self._create_header_row()}}],
@@ -294,11 +289,9 @@ class SheetManager:
         tab_id = properties.get("sheetId")
 
         await self._write_header(list(self._field_map))
-        # Cache only after both tab creation and header initialization succeed.
         if tab_id is not None:
             self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
         else:
-            # Some test doubles and older client responses omit the reply; resolve by title.
             tab_id = await self._tab_id()
         logger.info("Created tab %s in sheet %s", self.schema.name, self.sheet_id)
         self.policy.emit(
@@ -320,7 +313,6 @@ class SheetManager:
             tab_id = await self._tab_id()
         except NotFoundError:
             return await self.create_tab()
-        # If an earlier create_tab() failed after adding the grid, row 1 may still be empty.
         await self._read_values("!1:1", op="ensure_tab")
         if not self._headers:
             await self._write_header(list(self._field_map))
@@ -464,7 +456,7 @@ class SheetManager:
         width = max(columns) + 1
         lines = []
         for row in rows:
-            line: list[Any] = [None] * width  # None leaves other columns untouched
+            line: list[Any] = [None] * width
             for column, value in zip(columns, row, strict=True):
                 line[column] = value
             lines.append(line)
@@ -595,7 +587,6 @@ class SheetManager:
         """Identity for diffing in `watch()`: the key field, else the whole row."""
         if key:
             return record.get(key)
-        # No key — fall back to the full row (stringified so it's hashable).
         return tuple(str(record.get(f.name)) for f in self.schema.fields)
 
     async def watch(
@@ -615,16 +606,12 @@ class SheetManager:
             try:
                 rows = await self.read(filters)
             except (GSABConnectionError, QuotaExceededError, APIError) as e:
-                # A watcher should survive a dropped connection or a burst of rate limiting;
-                # the retry layer has already backed off, so skip this poll and recover.
                 logger.warning("watch poll failed transiently; retrying next interval: %s", e)
                 await asyncio.sleep(interval)
                 continue
             current = {}
             for record in rows:
                 row_key = self._row_key(record, key)
-                # Rows still being edited often have no key yet. They are incomplete input,
-                # not one shared "" identity to diff against.
                 if key and row_key in (None, ""):
                     continue
                 current[row_key] = record
@@ -830,7 +817,6 @@ class SheetManager:
     def _dedupe_upsert_records(
         self, records: list[dict[str, Any]], key: str, key_field
     ) -> dict[Any, dict[str, Any]]:
-        # Last write wins inside one batch.
         deduped: dict[Any, dict[str, Any]] = {}
         for record in records:
             self._ensure_known_fields(record, "upsert")
@@ -880,8 +866,6 @@ class SheetManager:
         if not indices:
             return 0
 
-        # Always resolve the live tab id before destructive row deletion so a tab
-        # renamed/replaced in Google Sheets never deletes rows from the wrong tab.
         sheet_id = await self._tab_id(refresh=True)
         ranges: list[list[int]] = []
         for i in indices:
@@ -889,7 +873,6 @@ class SheetManager:
                 ranges[-1][1] = i + 1
             else:
                 ranges.append([i, i + 1])
-        # Highest first so deleting a range never shifts the ones still to delete.
         requests = [
             {
                 "deleteDimension": {
@@ -914,8 +897,6 @@ class SheetManager:
     async def _grid_extent(self) -> tuple:
         """Return ``(sheetId, row_count)`` where row_count includes the header row."""
         sheet_id = await self._tab_id()
-        # Reading the whole tab (not A:A) counts rows whose key column is blank but which
-        # have data in another column, so charts don't silently truncate their source range.
         return sheet_id, len(await self._read_values(op="extent"))
 
     async def chart(
@@ -975,7 +956,6 @@ class SheetManager:
         """Return the cached Drive v3 client for ownership-level ops on sheets GSAB created."""
         with self._drive_lock:
             if self._drive_service is None:
-                # MemoryConnection brings its own.
                 self._drive_service = getattr(self.connection, "drive_service", None) or build(
                     "drive", "v3", credentials=self.connection.credentials
                 )
@@ -1036,7 +1016,7 @@ class SheetManager:
             )
             logger.info("Revoked public access: %s", self.sheet_id)
         except NotFoundError:
-            pass  # already not shared — nothing to revoke
+            pass
         self.policy.emit({"op": "unshare", "sheet_id": self.sheet_id})
 
     async def delete_sheet(self, confirm: bool = False) -> None:
@@ -1062,7 +1042,6 @@ class SheetManager:
                 raise
             logger.warning("Drive API unavailable; clearing sheet contents instead.")
 
-        # Fallback: clear all data rows when the Drive API isn't enabled.
         await self._read_values()
         last = _col_letter(max(len(self._headers), len(self.schema.fields), 1) - 1)
         await execute(

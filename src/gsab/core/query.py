@@ -162,7 +162,7 @@ class QueryBuilder:
         self._manager = manager
         self._fields = fields
         for field in fields:
-            manager.column(field)  # an unknown field fails here, not in run()
+            manager.column(field)
         self._native_dates = native_dates
         self._where: list[tuple[str, list[str]]] = []
         self._order: list[tuple[str, bool]] = []
@@ -253,7 +253,7 @@ class QueryBuilder:
 
     async def run(self) -> list[dict[str, Any]]:
         """Execute the built query through the manager's server-side query path."""
-        await self._manager._refresh_headers()  # letters come from the live header
+        await self._manager._refresh_headers()
         return await self._manager.query(self.to_sql())
 
 
@@ -314,4 +314,4 @@ async def run_gviz_query(
         if _looks_like_html(resp.text):
             raise _html_error(resp.text, resp.status_code)
         return parse_gviz_response(resp.text)
-    return []  # unreachable, but keeps the control flow explicit
+    return []

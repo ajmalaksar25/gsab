@@ -473,7 +473,6 @@ async def test_writes_follow_the_live_header_not_the_schema_order():
     ]
     await db.bulk_upsert([{"id": 1, "age": 22}, {"id": 2, "name": "Bob"}])
     assert [item["range"] for item in conn.value_batches[1]["data"]] == ["'t'!C2", "'t'!D2"]
-    # "note" is not in the schema: null leaves it alone.
     assert conn.appended == [[["Bob", None, 2, ""]]]
     assert conn.updated == []
     assert db.column("id") == "C"
@@ -488,7 +487,6 @@ async def test_insert_without_unique_fields_reads_only_the_header():
 
 
 async def test_missing_header_is_added_at_the_right_end_and_the_grid_grows():
-    # Column C holds data without a header, so the new header goes after it.
     db, conn = manager([["id"], [1, "", "loose note"]])
     conn.metadata["sheets"][0]["properties"]["gridProperties"] = {"columnCount": 3}
     assert await db.update({"id": 1}, {"age": 30}) == 1

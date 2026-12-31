@@ -206,7 +206,6 @@ def test_query_builder_operators_literals_and_native_dates():
 
 
 def test_text_literals_are_quoted_without_escapes_and_stay_one_literal():
-    # Google's gviz grammar has no escape sequences: '...' or "..." up to the same quote.
     literal = re.compile(r"""'[^']*'|"[^"]*\"""")
     for value in ("Ann", "O'Brien", 'say "hi"', "C:\\tmp", "x' OR A != '"):
         text = format_gviz_literal(value)

@@ -5,7 +5,6 @@ class GSheetsDBException(Exception):
     """Base exception for the GSAB library."""
 
 
-# Friendly alias for the package base exception.
 GSABError = GSheetsDBException
 
 

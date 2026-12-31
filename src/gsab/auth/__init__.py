@@ -1,6 +1,6 @@
 """Authentication for GSAB."""
 
-from .authenticator import GoogleAuthenticator  # back-compat (service account)
+from .authenticator import GoogleAuthenticator
 from .resolver import (
     CONFIG_DIR,
     DEFAULT_SCOPES,

@@ -11,7 +11,6 @@ from typing import Any
 from ..exceptions.custom_exceptions import NotFoundError, ValidationError
 from .connection import SheetConnection
 
-# 'tab', 'tab'!1:1, 'tab'!A:A, 'tab'!B3, 'tab'!C1:D1 or 'tab'!A2:D
 _RANGE = re.compile(r"'((?:[^']|'')*)'(?:!([A-Z]*)(\d*)(?::([A-Z]*)\d*)?)?")
 
 
@@ -38,7 +37,6 @@ def _put(rows: list[list[Any]], top: int, left: int, values: list[list[Any]]) ->
             if value is None:
                 continue
             rows[r].extend("" for _ in range(c + 1 - len(rows[r])))
-            # Sheets has one number type, so 2.0 comes back as 2.
             integral = isinstance(value, float) and value.is_integer()
             rows[r][c] = int(value) if integral else value
 
@@ -68,7 +66,7 @@ class _Values:
 
     def get(self, *, spreadsheetId, range, **_):
         rows, _top, _left, match = self._locate(spreadsheetId, range)
-        if match[3] == "1":  # the header row only
+        if match[3] == "1":
             rows = rows[:1]
         return Request({"values": _trim([_trim(list(row), "") for row in rows], [])})
 
@@ -137,7 +135,7 @@ class _Spreadsheets:
                 del rows[span["startIndex"] : span["endIndex"]]
             elif "addChart" in request:
                 reply = {"addChart": {"chart": {"chartId": next(self.conn._ids)}}}
-            replies.append(reply)  # column growth and renames have nothing to keep
+            replies.append(reply)
         return Request({"replies": replies})
 
 

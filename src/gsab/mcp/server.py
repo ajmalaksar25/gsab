@@ -30,7 +30,6 @@ class _ServerState:
         known = manager.schema
         names = list(dict.fromkeys(manager._headers))
         if names and names != [field.name for field in known.fields]:
-            # Someone changed the columns. A copy, so calls in progress keep their schema.
             manager = copy(manager)
             fields = [
                 known.get_field(name) or Field(name, FieldType.STRING, required=False)
@@ -157,7 +156,6 @@ def build_server(*, read_only: bool = False, policy: AccessPolicy | None = None)
     return server
 
 
-# Module-level full server (kept for `from gsab.mcp.server import mcp` and tests).
 mcp = build_server()
 
 

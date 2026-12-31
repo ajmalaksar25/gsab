@@ -33,8 +33,6 @@ app.add_typer(auth_app, name="auth")
 @app.callback()
 def _root(ctx: typer.Context) -> None:
     """Google Sheets as a Backend - auth and manage your sheets from the terminal."""
-    # Quiet, cached (once/day), opt-out-able "a newer gsab is available" notice → stderr.
-    # MCP stdio must stay protocol-clean, so `gsab mcp` never emits even that one line.
     if ctx.invoked_subcommand == "mcp":
         return
     from ..utils.update_check import notify_if_outdated
@@ -109,8 +107,6 @@ def help_cmd(
     if sub is None:
         typer.secho(f"No such command '{command}'. Try `gsab help`.", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
-    # Build a context for the subcommand without importing click directly
-    # (typer vendors it): ctx.parent.__class__ is the click Context class.
     sub_ctx = ctx.parent.__class__(sub, info_name=command, parent=ctx.parent)
     typer.echo(sub.get_help(sub_ctx))
 

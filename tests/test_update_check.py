@@ -24,7 +24,7 @@ def test_latest_version_uses_fresh_cache_without_network(monkeypatch):
     calls = []
     monkeypatch.setattr(uc, "_fetch_latest", lambda: calls.append(1) or "0.0.0")
     assert uc.latest_version() == "9.9.9"
-    assert calls == []  # fresh cache → no network call
+    assert calls == []
 
 
 def test_latest_version_fetches_when_stale(monkeypatch):
@@ -44,7 +44,7 @@ def test_latest_version_swallows_fetch_error(monkeypatch):
         raise RuntimeError("offline")
 
     monkeypatch.setattr(uc, "_fetch_latest", boom)
-    assert uc.latest_version() is None  # error swallowed, never raises
+    assert uc.latest_version() is None
 
 
 def test_notify_prints_when_outdated(monkeypatch):

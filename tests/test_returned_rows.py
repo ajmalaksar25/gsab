@@ -23,7 +23,7 @@ def database():
             Field("note", FieldType.STRING, required=False),
         ],
     )
-    header = ["name", "id"]  # moved in the sheet; the other columns are added on write
+    header = ["name", "id"]
     conn = FakeConnection([header])
     db = SheetManager(conn, schema, Fernet.generate_key().decode(), sheet_id="SHEET")
     return db, conn
@@ -61,7 +61,7 @@ async def test_insert_returns_the_stored_row_in_the_shape_read_returns():
     conn.grid = [header, *conn.appended[0]]
     [stored] = await db.read()
     assert row == stored and list(row) == list(stored)
-    assert calls == (2, 1, 1)  # header row, whole tab, append, column count: as before
+    assert calls == (2, 1, 1)
 
 
 async def test_bulk_insert_keeps_its_count_and_can_return_rows_in_input_order():

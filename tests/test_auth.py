@@ -99,7 +99,7 @@ def test_token_file_is_written_atomically_with_private_permissions(tmp_path, mon
     monkeypatch.setattr(resolver.os, "replace", spy_replace)
     resolver._save(TokenCreds(resolver.DEFAULT_SCOPES))
     assert token_path.exists()
-    if os.name != "nt":  # Windows has no owner-only mode bits
+    if os.name != "nt":
         assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
         assert stat.S_IMODE(config_dir.stat().st_mode) == 0o700
     assert replacements and replacements[0][1] == token_path
@@ -154,7 +154,7 @@ def test_login_with_your_own_client_copies_nothing(signed_in, tmp_path, monkeypa
 
 def test_login_succeeds_when_the_bundled_copy_cannot_be_written(signed_in):
     login, _, copy = signed_in
-    copy.mkdir(parents=True)  # a folder in its place makes the write fail
+    copy.mkdir(parents=True)
     assert login().valid
     assert resolver.TOKEN_PATH.exists()
 

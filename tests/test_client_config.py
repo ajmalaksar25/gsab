@@ -25,9 +25,9 @@ def test_loads_plain_json(tmp_path):
 
 def test_loads_with_utf8_bom(tmp_path):
     p = tmp_path / "c.json"
-    p.write_text(json.dumps(CLIENT), encoding="utf-8-sig")  # prepends a BOM
-    assert p.read_bytes().startswith(b"\xef\xbb\xbf")  # confirm the BOM is there
-    assert _load_client_config(str(p)) == CLIENT  # ...and is tolerated
+    p.write_text(json.dumps(CLIENT), encoding="utf-8-sig")
+    assert p.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert _load_client_config(str(p)) == CLIENT
 
 
 def test_malformed_raises_friendly_autherror(tmp_path):
