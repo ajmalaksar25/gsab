@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -178,13 +180,10 @@ def _pkg_dir(name: str) -> Path:
     return Path(str(files("gsab").joinpath(name)))
 
 
-def _skills_dir() -> Path:
-    return _pkg_dir("skills")
-
-
 def _skill_dirs() -> list[Path]:
-    root = _skills_dir()
-    return sorted(d for d in root.iterdir() if d.is_dir() and (d / "SKILL.md").exists())
+    return sorted(
+        d for d in _pkg_dir("skills").iterdir() if d.is_dir() and (d / "SKILL.md").exists()
+    )
 
 
 def _skill_description(skill_md: Path) -> str:
@@ -294,8 +293,6 @@ def _pandas_check() -> tuple[bool, str]:
 
 
 def _doctor_report() -> dict:
-    import sys
-
     info = _status()
     credential_source = _credential_source(info)
     authed = bool(credential_source)
@@ -379,8 +376,6 @@ def _run_live_doctor(report: dict, as_json: bool) -> None:
             "configure gcloud ADC, or set GSAB_SERVICE_ACCOUNT.",
             as_json,
         )
-
-    import asyncio
 
     if not as_json:
         typer.echo("\nLive round-trip:")
@@ -499,8 +494,6 @@ def import_csv(
         fields.append(Field(str(col), types.get(inferred, FieldType.STRING), required=False))
     tab = re.sub(r"[^A-Za-z0-9_]+", "_", src.stem) or "data"
     schema = Schema(tab, fields)
-
-    import asyncio
 
     from ..core.connection import SheetConnection
     from ..core.sheet_manager import SheetManager

@@ -150,19 +150,13 @@ class Field:
             )
 
 
-_UNION_ORIGINS = {Union}
-if hasattr(types, "UnionType"):
-    _UNION_ORIGINS.add(types.UnionType)
-_NONE_TYPE = type(None)
-
-
 def _strip_optional(annotation: Any) -> tuple[Any, bool]:
     """Return ``(inner annotation, was_optional)`` for Optional/union annotations."""
     origin = get_origin(annotation)
-    if origin not in _UNION_ORIGINS:
+    if origin not in (Union, types.UnionType):
         return annotation, False
     args = get_args(annotation)
-    inner = [arg for arg in args if arg is not _NONE_TYPE]
+    inner = [arg for arg in args if arg is not types.NoneType]
     if len(inner) == len(args):
         return annotation, False
     if len(inner) != 1:

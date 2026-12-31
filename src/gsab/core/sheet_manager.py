@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import inspect
 import logging
 import os
@@ -235,26 +234,11 @@ class SheetManager:
         traceback: TracebackType | None,
     ) -> bool:
         """Close connection resources owned by the manager; never deletes sheet data."""
-        closer = getattr(self.connection, "aclose", None)
-        if not callable(closer):
-            closer = getattr(self.connection, "close", None)
-        if callable(closer):
-            result = closer()
+        close = getattr(self.connection, "aclose", None) or getattr(self.connection, "close", None)
+        if close is not None:
+            result = close()
             if inspect.isawaitable(result):
                 await result
-            return False
-
-        # Duck-typed/test connections may not expose close(). Close the persistent
-        # authorized gviz session directly when one is visible.
-        session = getattr(self.connection, "_authorized_session", None)
-        if session is not None:
-            close = getattr(session, "close", None)
-            if callable(close):
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
-            with contextlib.suppress(AttributeError):
-                self.connection._authorized_session = None
         return False
 
     async def create_sheet(self, title: str) -> str:

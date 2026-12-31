@@ -1,7 +1,5 @@
 """A quiet, non-blocking \"a newer gsab is out\" notice for the CLI."""
 
-from __future__ import annotations  # so `str | None` parses on Python 3.9
-
 import json
 import os
 import sys

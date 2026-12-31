@@ -19,19 +19,6 @@ from ..exceptions.custom_exceptions import (
 )
 from .schema import _CONVERTERS, Field, FieldType, Schema
 
-_OPERATORS = (
-    "$eq",
-    "$ne",
-    "$gt",
-    "$gte",
-    "$lt",
-    "$lte",
-    "$in",
-    "$nin",
-    "$contains",
-    "$regex",
-)
-
 
 def _col_letter(idx: int) -> str:
     """Return the A1 column letters for a 0-based column index (0 -> A, 26 -> AA)."""
@@ -95,6 +82,7 @@ _OPERATOR_CHECKS: dict[str, Callable[[Any, Any], bool]] = {
     ),
     "$regex": _regex_match,
 }
+_OPERATORS = tuple(_OPERATOR_CHECKS)
 
 
 def _match_op(actual: Any, op: str, target: Any) -> bool:
