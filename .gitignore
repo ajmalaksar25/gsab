@@ -54,6 +54,7 @@ _legacy/
 .gsab/
 *.pickle
 token.pickle
+token.json
 client_secret*.json
 *service-account*.json
 

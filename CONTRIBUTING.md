@@ -25,19 +25,18 @@ If you have a suggestion for the project, we'd love to hear it. Enhancement sugg
 
 ### Pull Requests
 
-1. Fork the repo and create your branch from `main`.
-2. If you've added code that should be tested, add tests.
-3. If you've changed APIs, update the documentation.
-4. Ensure the test suite passes.
-5. Make sure your code lints.
-6. Issue that pull request!
+1. Fork the repo and create your branch from `master`.
+2. Follow [AGENTS.md](AGENTS.md): how code, tests and errors are written here.
+3. If you've added code that should be tested, add tests.
+4. If you've changed APIs, update the documentation.
+5. Issue that pull request! CI runs the linter and the tests.
 
 ## Development Process
 
 1. Clone the repository
 ```bash
-git clone https://github.com/ajmalaksar25/gsheets_db.git
-cd gsheets_db
+git clone https://github.com/ajmalaksar25/gsab.git
+cd gsab
 ```
 
 2. Create a virtual environment and install dependencies
@@ -47,27 +46,19 @@ source venv/bin/activate  # On Windows use: venv\Scripts\activate
 pip install -e ".[dev,mcp]"
 ```
 
-3. Run tests
+3. Lint and run tests
 ```bash
-pytest tests/
+ruff check . && ruff format --check .
+pytest -q
 python tests/hosts.py "$(command -v gsab)" mcp   # start the MCP server the way different apps do
 ```
 
-## Styleguides
-
-### Git Commit Messages
+## Git Commit Messages
 
 * Use the present tense ("Add feature" not "Added feature")
 * Use the imperative mood ("Move cursor to..." not "Moves cursor to...")
 * Limit the first line to 72 characters or less
 * Reference issues and pull requests liberally after the first line
-
-### Python Styleguide
-
-* Follow PEP 8
-* Use type hints where possible
-* Write docstrings for all public methods and classes
-* Keep functions focused and small
 
 ## Additional Notes
 
