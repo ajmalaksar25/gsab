@@ -122,6 +122,19 @@ def test_doctor_live_accepts_service_account_and_adc(monkeypatch, kind):
     assert LiveManager.instances[0].deleted is True
 
 
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_doctor_live_fails_when_a_step_fails(monkeypatch, flags):
+    class EmptyReadManager(LiveManager):
+        async def read(self, filters):
+            return []
+
+    monkeypatch.setattr(sm_module, "SheetManager", EmptyReadManager)
+    monkeypatch.setattr(cli, "_status", lambda: status_payload(adc_available=True))
+    result = runner.invoke(app, ["doctor", "--live", *flags])
+    assert result.exit_code == 1
+    assert "All good" not in result.output
+
+
 def test_doctor_live_cleanup_is_guarded_when_sheet_creation_fails(monkeypatch):
     class FailingManager:
         def __init__(self, connection, schema):

@@ -91,6 +91,13 @@ def test_save_load_round_trip_canonicalizes_roles_and_ignores_unknown_keys(tmp_p
         AccessPolicy.load(str(path))
 
 
+def test_load_rejects_a_profile_that_is_not_an_object(tmp_path):
+    path = tmp_path / "policy.json"
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValidationError, match="expected a JSON object"):
+        AccessPolicy.load(str(path))
+
+
 def test_save_does_not_copy_the_activity_hook(tmp_path):
     class Sink:
         def __deepcopy__(self, memo):

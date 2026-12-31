@@ -120,5 +120,9 @@ class AccessPolicy:
     def load(cls, path: str) -> AccessPolicy:
         """Read a policy from a JSON profile, ignoring unknown / non-serializable keys."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValidationError(
+                f"{path} is not an AccessPolicy profile (expected a JSON object)."
+            )
         known = {f.name for f in fields(cls)} - {"on_activity"}
         return cls(**{k: v for k, v in raw.items() if k in known})

@@ -8,6 +8,13 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ### Changed
 - **Reads are faster and use less memory.** A row's other columns are converted only when it matches the filter, falls inside `limit` / `offset` and is named in `fields`. On 20,000 rows of 10 columns, `get()`, `count()` and `read(limit=10)` take about a seventh of the time they did, a full `read()` about half, with a third less memory. Writes, which read the tab first, gain too. Results, errors and the number of API calls are the same.
 
+### Fixed
+- **A lost network raises `ConnectionError`** and is retried, whatever form it takes: "network is unreachable" and TLS failures came out as a raw `OSError`, which also ended a `watch()`.
+- **`gsab doctor --live` exits with 1 when a step fails.** It printed "All good" and exited with 0.
+- **`delete_sheet()` without the Drive API clears every column with data**, not only as many as the schema has fields.
+- A JSON field's `default` can hold dates, as inserted values can.
+- `Schema` mistakes (two primary keys, a repeated or unknown field) raise `ValidationError`, still a `ValueError`, and `AccessPolicy.load()` raises it for a file that is not a JSON object, which closed the TUI.
+
 ## [0.12.0] — 2026-12-26
 
 `$or` filters, `delete_all()` / `update_all()`, an in-memory connection for tests, and fixes for writes that changed, lost or doubled the wrong rows.

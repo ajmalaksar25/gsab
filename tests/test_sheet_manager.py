@@ -220,6 +220,13 @@ async def test_delete_sheet_fallback_clears_wide_quoted_tab(monkeypatch):
     assert db.sheet_id is None
 
 
+async def test_delete_sheet_fallback_clears_columns_the_schema_does_not_have(monkeypatch):
+    db, conn = manager([["notes", "id", "age"], ["x", 1, 20, "no header"]])
+    monkeypatch.setattr(db, "_drive", lambda: FakeDrive(fail_delete=True))
+    await db.delete_sheet(confirm=True)
+    assert conn.cleared == ["'t'!A2:D"]
+
+
 async def test_drive_client_is_built_off_loop_once_and_reused(monkeypatch):
     main_thread = threading.get_ident()
     calls = []

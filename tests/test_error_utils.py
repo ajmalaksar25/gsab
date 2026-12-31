@@ -1,7 +1,9 @@
 import asyncio
+import errno
 import http.client
 import json
 import socket
+import ssl
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -116,6 +118,12 @@ async def test_retryable_network_errors_are_retried_and_non_idempotent_writes_ar
     assert httplib2.ServerNotFoundError in errors_module._RETRYABLE_NETWORK
     dns = FailingThenOK(httplib2.ServerNotFoundError("dns unavailable"))
     assert await errors_module.execute(dns, retries=1, base_delay=0) == {"ok": True}
+
+    offline = FailingThenOK(OSError(errno.ENETUNREACH, "Network is unreachable"))
+    assert await errors_module.execute(offline, retries=1, base_delay=0) == {"ok": True}
+    tls = FailingThenOK(ssl.SSLError("handshake failure"), fails=3)
+    with pytest.raises(GSABConnectionError, match="Check your connection"):
+        await errors_module.execute(tls, retries=1, base_delay=0)
 
     write = FailingThenOK(http.client.IncompleteRead(b"partial"), fails=3)
     with pytest.raises(GSABConnectionError):

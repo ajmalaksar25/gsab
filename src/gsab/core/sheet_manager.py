@@ -1079,13 +1079,11 @@ class SheetManager:
             logger.warning("Drive API unavailable; clearing sheet contents instead.")
 
         # Fallback: clear all data rows when the Drive API isn't enabled.
+        await self._read_values()
+        last = _col_letter(max(len(self._headers), len(self.schema.fields), 1) - 1)
         await execute(
             self._values().clear(
-                spreadsheetId=sheet_id,
-                range=(
-                    f"{_quote_tab(self.schema.name)}!A2:"
-                    f"{_col_letter(max(0, len(self.schema.fields) - 1))}"
-                ),
+                spreadsheetId=sheet_id, range=f"{_quote_tab(self.schema.name)}!A2:{last}"
             ),
             op="clear",
         )

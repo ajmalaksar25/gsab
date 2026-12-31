@@ -7,7 +7,6 @@ import http.client
 import json
 import logging
 import random
-import socket
 import threading
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -34,23 +33,13 @@ logger = logging.getLogger(__name__)
 # Statuses worth retrying: rate limiting and transient server errors.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
-_NETWORK_ERRORS = [
-    ConnectionError,
-    TimeoutError,
-    socket.timeout,
+# OSError covers dropped connections, timeouts, TLS failures and an unreachable network.
+_RETRYABLE_NETWORK = (
+    OSError,
     TransportError,
     http.client.IncompleteRead,
-]
-try:
-    from httplib2 import ServerNotFoundError
-
-    _NETWORK_ERRORS.append(ServerNotFoundError)
-except ImportError:  # pragma: no cover - httplib2 is normally present with googleapiclient
-    pass
-
-# Transient transport failures worth retrying — a dropped connection or a timeout
-# while waiting for data, not a permanent error.
-_RETRYABLE_NETWORK = tuple(_NETWORK_ERRORS)
+    httplib2.ServerNotFoundError,
+)
 
 # googleapiclient request objects share an httplib2.Http instance, which is not safe
 # to drive concurrently from worker threads. Real authorized requests get a per-call

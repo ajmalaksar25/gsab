@@ -390,12 +390,20 @@ def _run_live_doctor(report: dict, as_json: bool) -> None:
         _fail_live(report, f"Live check failed: {e}", as_json)
 
     report["live"] = _live_report(steps)
+    ok = report["live"]["ok"]
     if as_json:
         typer.echo(json.dumps(report, indent=2))
-        return
-    for label, good, detail in steps:
-        _check(label, good, detail)
-    typer.secho("\nAll good — GSAB can read and write your Google Sheets.", fg=typer.colors.GREEN)
+    else:
+        for label, good, detail in steps:
+            _check(label, good, detail)
+        if ok:
+            typer.secho(
+                "\nAll good — GSAB can read and write your Google Sheets.", fg=typer.colors.GREEN
+            )
+        else:
+            typer.secho("\nLive check failed: see the steps above.", fg=typer.colors.RED, err=True)
+    if not ok:
+        raise typer.Exit(1)
 
 
 @app.command()

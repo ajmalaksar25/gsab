@@ -51,6 +51,22 @@ def test_field_flags_rules_and_defaults_are_independent_per_record():
     assert schema.get_field("items").resolve_default() == []
 
 
+def test_json_default_may_hold_a_date():
+    default = {"since": date(2026, 1, 1)}
+    schema = Schema("t", [Field("meta", FieldType.JSON, default=default)])
+    assert schema.apply_defaults({}) == {"meta": default}
+
+
+def test_schema_mistakes_raise_gsab_errors():
+    field = Field("a", FieldType.INTEGER)
+    with pytest.raises(ValidationError, match="Duplicate field"):
+        Schema("t", [field, field])
+    with pytest.raises(ValidationError, match="at most one primary_key"):
+        Schema("t", [Field(name, FieldType.STRING, primary_key=True) for name in "ab"])
+    with pytest.raises(ValidationError, match="Unknown field"):
+        Schema("t", [field]).validate_value("b", 1)
+
+
 @pytest.mark.parametrize(
     "field,value,valid",
     [

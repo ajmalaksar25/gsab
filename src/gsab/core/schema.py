@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 import types
@@ -105,13 +106,7 @@ class Field:
                 raise ValidationError(
                     f"Could not build the default for field '{self.name}': {e}"
                 ) from e
-        if isinstance(self.default, (dict, list, set)):
-            return (
-                json.loads(json.dumps(self.default))
-                if isinstance(self.default, (dict, list))
-                else set(self.default)
-            )
-        return self.default
+        return copy.deepcopy(self.default)
 
     def _add_default_validations(self):
         if self.min_length is not None:
@@ -548,12 +543,12 @@ class Schema:
         pks = []
         for field in self.fields:
             if field.name in field_names:
-                raise ValueError(f"Duplicate field name: {field.name}")
+                raise ValidationError(f"Duplicate field name: {field.name}")
             field_names.add(field.name)
             if field.primary_key:
                 pks.append(field.name)
         if len(pks) > 1:
-            raise ValueError(
+            raise ValidationError(
                 f"A schema can have at most one primary_key (got {pks}). "
                 "Composite keys aren't supported — use a single key column."
             )
@@ -562,7 +557,7 @@ class Schema:
         """Validate one value against its field's type and constraints."""
         field = self._field_map.get(field_name)
         if not field:
-            raise ValueError(f"Unknown field: {field_name}")
+            raise ValidationError(f"Unknown field: {field_name}")
         if value is None:
             if field.required and not field.has_default:
                 return [f"Field {field_name} is required"]
