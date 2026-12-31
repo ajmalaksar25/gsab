@@ -19,6 +19,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - **With no connection, the CLI looks for a newer gsab once a day**, not on every command, which cost up to 1.5 seconds each.
 - A JSON field's `default` can hold dates, as inserted values can.
 - `Schema` mistakes (two primary keys, a repeated or unknown field) raise `ValidationError`, still a `ValueError`, and `AccessPolicy.load()` raises it for a file that is not a JSON object or a share role that is not text. Both closed the TUI.
+- **`AccessPolicy` refuses a switch that is not true or false.** `"allow_share": "false"`, as text in a policy file, counted as true and allowed sharing.
 
 ## [0.12.0] — 2026-12-26
 

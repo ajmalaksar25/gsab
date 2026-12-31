@@ -46,6 +46,9 @@ class AccessPolicy:
     on_activity: Callable[[dict[str, Any]], None] | None = None
 
     def __post_init__(self) -> None:
+        for name in ("read_only", "allow_share", "confirm_destructive"):
+            if getattr(self, name) not in (True, False):
+                raise ValidationError(f"{name} must be true or false, not {getattr(self, name)!r}.")
         self.default_share_role = _norm_role(self.default_share_role, "default_share_role")
         self.max_share_role = _norm_role(self.max_share_role, "max_share_role")
         if _ROLE_RANK[self.default_share_role] > _ROLE_RANK[self.max_share_role]:
