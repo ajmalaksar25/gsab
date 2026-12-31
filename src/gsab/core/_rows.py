@@ -102,7 +102,8 @@ def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
     if op in ("$in", "$nin"):
         if isinstance(target, (list, tuple, set, frozenset)):
             items = [_typed_operand(schema, field, "$eq", item) for item in target]
-            if field.field_type != FieldType.JSON:
+            cells_are_hashable = field.field_type != FieldType.JSON
+            if cells_are_hashable:
                 with contextlib.suppress(TypeError):
                     return frozenset(items)
             return items
@@ -402,7 +403,7 @@ def compare_scalar(left: Any, right: Any) -> int:
 def sort_rows(rows: list[GridRow], keys: list[tuple[str, bool]]) -> list[GridRow]:
     """Stable multi-key sort; None values always sort last, even descending."""
 
-    def compare(left: GridRow, right: GridRow) -> int:
+    def compare_mixed_types(left: GridRow, right: GridRow) -> int:
         for name, descending in keys:
             left_value = left.decoded.get(name)
             right_value = right.decoded.get(name)
@@ -418,16 +419,17 @@ def sort_rows(rows: list[GridRow], keys: list[tuple[str, bool]]) -> list[GridRow
     ordered = rows
     try:
         for name, descending in reversed(keys):
+            none_sorts_last = not descending
             ordered = sorted(
                 ordered,
-                key=lambda row, name=name, descending=descending: (
-                    (row.decoded.get(name) is None) != descending,
+                key=lambda row, name=name, none_sorts_last=none_sorts_last: (
+                    (row.decoded.get(name) is None) == none_sorts_last,
                     row.decoded.get(name),
                 ),
                 reverse=descending,
             )
     except TypeError:
-        return sorted(rows, key=cmp_to_key(compare))
+        return sorted(rows, key=cmp_to_key(compare_mixed_types))
     return ordered
 
 

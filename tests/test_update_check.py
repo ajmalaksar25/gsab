@@ -27,6 +27,21 @@ def test_latest_version_uses_fresh_cache_without_network(monkeypatch):
     assert calls == []
 
 
+def test_an_offline_machine_tries_pypi_once_a_day(monkeypatch, tmp_path):
+    monkeypatch.delenv("GSAB_NO_UPDATE_CHECK", raising=False)
+    monkeypatch.setattr(uc, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(uc, "_CACHE", tmp_path / "update_check.json")
+    tries = []
+
+    def offline():
+        tries.append(1)
+        raise OSError("offline")
+
+    monkeypatch.setattr(uc, "_fetch_latest", offline)
+    assert [uc.latest_version() for _ in range(3)] == [None, None, None]
+    assert len(tries) == 1
+
+
 def test_latest_version_fetches_when_stale(monkeypatch):
     monkeypatch.delenv("GSAB_NO_UPDATE_CHECK", raising=False)
     monkeypatch.setattr(uc, "_read_cache", lambda: {})

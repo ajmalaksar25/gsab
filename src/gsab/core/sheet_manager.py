@@ -112,9 +112,12 @@ class SheetManager:
     @sheet_id.setter
     def sheet_id(self, value: str | None) -> None:
         if value != self._sheet_id:
-            self._tab_id_cache.clear()
-            self._headers = []
+            self._forget_tab_metadata()
         self._sheet_id = value
+
+    def _forget_tab_metadata(self) -> None:
+        self._tab_id_cache.clear()
+        self._headers = []
 
     def _require_sheet(self) -> None:
         """Ensure a spreadsheet is bound (and policy-allowed) before an operation runs."""
@@ -183,12 +186,12 @@ class SheetManager:
         """Return each field's live column, first adding the headers the tab lacks."""
         if self._headers and not self._field_map.keys() <= set(self._headers):
             await self._read_values()
-        headers = self._headers
-        missing = [name for name in self._field_map if name not in headers]
+        headers_before_write = self._headers
+        missing = [name for name in self._field_map if name not in headers_before_write]
         if missing:
-            await self._ensure_width(len(headers) + len(missing))
-            await self._write_header(missing, after=headers)
-        return locate_columns(self._field_map, headers + missing)
+            await self._ensure_width(len(headers_before_write) + len(missing))
+            await self._write_header(missing, after=headers_before_write)
+        return locate_columns(self._field_map, headers_before_write + missing)
 
     async def _ensure_width(self, width: int) -> None:
         meta = await execute(
@@ -238,6 +241,10 @@ class SheetManager:
                 await result
         return False
 
+    def _new_tab_width(self) -> int:
+        """Google's default width, or enough for every field and a chart beside them."""
+        return max(26, len(self.schema.fields) + 2)
+
     async def create_sheet(self, title: str) -> str:
         """Create a new sheet with the defined schema."""
         self.policy.ensure_writable("create_sheet")
@@ -248,7 +255,7 @@ class SheetManager:
                 {
                     "properties": {
                         "title": self.schema.name,
-                        "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
+                        "gridProperties": {"columnCount": self._new_tab_width()},
                     },
                     "data": [{"rowData": {"values": self._create_header_row()}}],
                 }
@@ -280,19 +287,14 @@ class SheetManager:
             "addSheet": {
                 "properties": {
                     "title": self.schema.name,
-                    "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
+                    "gridProperties": {"columnCount": self._new_tab_width()},
                 }
             }
         }
         result = await self._batch_update([request], op="create_tab", idempotent=False)
-        properties = (result.get("replies") or [{}])[0].get("addSheet", {}).get("properties", {})
-        tab_id = properties.get("sheetId")
-
+        tab_id = result["replies"][0]["addSheet"]["properties"]["sheetId"]
         await self._write_header(list(self._field_map))
-        if tab_id is not None:
-            self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
-        else:
-            tab_id = await self._tab_id()
+        self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
         logger.info("Created tab %s in sheet %s", self.schema.name, self.sheet_id)
         self.policy.emit(
             {
@@ -873,6 +875,7 @@ class SheetManager:
                 ranges[-1][1] = i + 1
             else:
                 ranges.append([i, i + 1])
+        bottom_up = reversed(ranges)
         requests = [
             {
                 "deleteDimension": {
@@ -884,7 +887,7 @@ class SheetManager:
                     }
                 }
             }
-            for start, end in reversed(ranges)
+            for start, end in bottom_up
         ]
         if not filters:
             # Google refuses to delete every unfrozen row, so leave a blank one.
@@ -894,7 +897,7 @@ class SheetManager:
         self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(indices)})
         return len(indices)
 
-    async def _grid_extent(self) -> tuple:
+    async def _whole_tab_extent(self) -> tuple:
         """Return ``(sheetId, row_count)`` where row_count includes the header row."""
         sheet_id = await self._tab_id()
         return sheet_id, len(await self._read_values(op="extent"))
@@ -913,7 +916,7 @@ class SheetManager:
         self.policy.ensure_writable("chart")
         kind, y_fields = validate_chart_args(kind, x, y, self._field_map)
         await self._ensure_connected()
-        sheet_id, rows = await self._grid_extent()
+        sheet_id, rows = await self._whole_tab_extent()
         if rows <= 1:
             raise ValidationError("No data rows to chart — insert records first.")
 

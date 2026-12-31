@@ -9,7 +9,7 @@ import urllib.request
 from ..auth.resolver import CONFIG_DIR
 
 _CACHE = CONFIG_DIR / "update_check.json"
-_INTERVAL = 86400
+_INTERVAL_SECONDS = 86400
 _PYPI = "https://pypi.org/pypi/gsab/json"
 _TIMEOUT = 1.5
 
@@ -68,8 +68,8 @@ def latest_version() -> str | None:
     if os.getenv("GSAB_NO_UPDATE_CHECK") not in (None, "", "0"):
         return None
     cache = _read_cache()
-    if cache.get("latest") and (time.time() - cache.get("checked", 0)) < _INTERVAL:
-        return cache["latest"]
+    if time.time() - cache.get("checked", 0) < _INTERVAL_SECONDS:
+        return cache.get("latest") or None
     try:
         latest = _fetch_latest()
     except Exception:

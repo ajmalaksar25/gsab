@@ -258,6 +258,16 @@ def _load_client_config(path: str) -> dict:
         ) from e
 
 
+def _share_client_with_gsab_js(config: dict) -> None:
+    """Copy the bundled client to where gsab-js looks for it; a failure is not an error.
+
+    The name is not client_secret.json: _client_secrets() prefers that file, so an old copy
+    would outlive a rotated client.
+    """
+    with contextlib.suppress(OSError):
+        _write_private(CONFIG_DIR / "bundled_client.json", json.dumps(config))
+
+
 def login(
     scopes: Sequence[str] | None = None,
     *,
@@ -283,8 +293,7 @@ def login(
     creds = flow.run_local_server(port=0, open_browser=not no_browser)
     _save(creds)
     if secrets == _bundled_client_secret():
-        with contextlib.suppress(OSError):
-            _write_private(CONFIG_DIR / "bundled_client.json", json.dumps(config))
+        _share_client_with_gsab_js(config)
     return creds
 
 

@@ -91,6 +91,27 @@ async def test_create_tab_writes_header_caches_id_and_emits_activity():
     assert events == [{"op": "create_tab", "sheet_id": "SHEET", "tab": "t", "tab_id": 42}]
 
 
+async def test_create_tab_remembers_the_tab_only_once_its_header_is_written(monkeypatch):
+    reply = {"replies": [{"addSheet": {"properties": {"sheetId": 42}}}]}
+    db = SheetManager(FakeConnection([], batch_reply=reply), pk_schema(), sheet_id="SHEET")
+
+    async def fail(names, after=()):
+        raise APIError("header write failed")
+
+    monkeypatch.setattr(db, "_write_header", fail)
+    with pytest.raises(APIError):
+        await db.create_tab()
+    assert db._tab_id_cache == {}
+
+
+async def test_another_spreadsheet_starts_with_no_known_columns():
+    db, conn = manager([["age", "id"], [20, 1]])
+    await db.read()
+    assert db.column("id") == "B"
+    db.sheet_id = "OTHER"
+    assert db.column("id") == "A"
+
+
 async def test_create_and_ensure_tab_policy_missing_and_header_repair_paths():
     unbound = SheetManager(FakeConnection([["id"]]), full_schema())
     with pytest.raises(ValidationError):

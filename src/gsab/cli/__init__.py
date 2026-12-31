@@ -107,7 +107,7 @@ def help_cmd(
     if sub is None:
         typer.secho(f"No such command '{command}'. Try `gsab help`.", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
-    sub_ctx = ctx.parent.__class__(sub, info_name=command, parent=ctx.parent)
+    sub_ctx = typer.Context(sub, info_name=command, parent=ctx.parent)
     typer.echo(sub.get_help(sub_ctx))
 
 

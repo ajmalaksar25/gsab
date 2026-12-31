@@ -133,6 +133,7 @@ def test_login_with_the_bundled_client_leaves_a_fresh_copy_for_gsab_js(signed_in
     if os.name != "nt":
         assert stat.S_IMODE(copy.stat().st_mode) == 0o600
     bundled.write_text('{"installed": {"client_id": "two"}}', encoding="utf-8")
+    assert resolver._client_secrets() == str(bundled), "the copy must not hide a rotated client"
     login()
     assert json.loads(copy.read_text(encoding="utf-8")) == {"installed": {"client_id": "two"}}
 
