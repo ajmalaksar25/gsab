@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import logging
 import os
+import ssl
 import sys
 import threading
 from collections.abc import Iterable, Iterator, Sequence
@@ -608,6 +609,8 @@ class SheetManager:
             try:
                 rows = await self.read(filters)
             except (GSABConnectionError, QuotaExceededError, APIError) as e:
+                if isinstance(e.__cause__, ssl.SSLCertVerificationError):
+                    raise
                 logger.warning("watch poll failed transiently; retrying next interval: %s", e)
                 await asyncio.sleep(interval)
                 continue

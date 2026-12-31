@@ -131,6 +131,54 @@ async def test_retryable_network_errors_are_retried_and_non_idempotent_writes_ar
     assert write.calls == 1
 
 
+@pytest.mark.parametrize("idempotent", [True, False])
+async def test_certificate_failure_is_not_retried_and_names_the_certificate(idempotent):
+    cause = ssl.SSLCertVerificationError(1, "certificate verify failed: self-signed certificate")
+    req = FailingThenOK(cause)
+    with pytest.raises(GSABConnectionError, match="certificate.*self-signed") as caught:
+        await errors_module.execute(req, retries=3, base_delay=0, idempotent=idempotent)
+    assert req.calls == 1
+    assert caught.value.__cause__ is cause
+    assert "Check your connection" not in str(caught.value)
+    assert "may have applied" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("ca-bundle.pem"),
+        PermissionError("ca-bundle.pem"),
+        IsADirectoryError("ca-bundle.pem"),
+        NotADirectoryError("ca-bundle.pem"),
+    ],
+)
+async def test_local_file_errors_pass_through_without_a_retry(error):
+    req = FailingThenOK(error)
+    with pytest.raises(type(error), match="ca-bundle.pem"):
+        await errors_module.execute(req, retries=3, base_delay=0)
+    assert req.calls == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.ENETUNREACH, "Network is unreachable"),
+        ConnectionResetError("reset by peer"),
+        TimeoutError("timed out"),
+        ssl.SSLEOFError("EOF occurred in violation of protocol"),
+    ],
+)
+async def test_dropped_connections_are_retried_unless_the_write_could_repeat(error):
+    read = FailingThenOK(error)
+    assert await errors_module.execute(read, retries=1, base_delay=0) == {"ok": True}
+    assert read.calls == 2
+
+    write = FailingThenOK(error)
+    with pytest.raises(GSABConnectionError, match="may have applied it already"):
+        await errors_module.execute(write, retries=3, base_delay=0, idempotent=False)
+    assert write.calls == 1
+
+
 def test_retry_after_http_date_is_parsed():
     future = datetime.now(timezone.utc) + timedelta(seconds=30)
     value = errors_module.retry_after_seconds(format_datetime(future))

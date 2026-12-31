@@ -7,6 +7,7 @@ import http.client
 import json
 import logging
 import random
+import ssl
 import threading
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -39,6 +40,9 @@ _RETRYABLE_NETWORK = (
     httplib2.ServerNotFoundError,
 )
 
+_LOCAL_FILE_ERRORS = (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError)
+
+# httplib2.Http is not thread-safe, and requests built from one service share it.
 _EXECUTE_THREAD_LOCK = threading.Lock()
 
 
@@ -225,6 +229,13 @@ async def execute(
             raise to_gsab_error(e) from e
         except RefreshError as e:
             raise refresh_error(e) from e
+        except ssl.SSLCertVerificationError as e:
+            raise GSABConnectionError(
+                f"Could not verify the server's TLS certificate during {op} ({e}). Check this "
+                "machine's clock, its CA certificates, and any proxy that inspects HTTPS."
+            ) from e
+        except _LOCAL_FILE_ERRORS:
+            raise
         except _RETRYABLE_NETWORK as e:
             if idempotent and attempt < retries:
                 await _backoff(op, type(e).__name__, attempt, retries, base_delay)

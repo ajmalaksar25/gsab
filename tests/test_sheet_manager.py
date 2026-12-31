@@ -1,4 +1,5 @@
 import asyncio
+import ssl
 import threading
 
 import pytest
@@ -9,6 +10,7 @@ from gsab.core.sheet_manager import _col_letter, _quote_tab
 from gsab.exceptions import APIError, NotFoundError, PolicyError, ValidationError
 from gsab.exceptions import ConnectionError as GSABConnectionError
 from tests.conftest import (
+    FailingThenOK,
     FakeConnection,
     Request,
     full_schema,
@@ -414,6 +416,18 @@ async def test_watch_recovers_from_transient_poll_errors(monkeypatch):
         "removed": [],
     }
     await watcher.aclose()
+
+
+async def test_watch_stops_on_a_certificate_failure(monkeypatch):
+    db, _ = manager([["id", "age"], [1, 20]])
+    request = FailingThenOK(ssl.SSLCertVerificationError(1, "certificate verify failed"), fails=99)
+
+    async def read(filters=None):
+        return await sheet_manager_module.execute(request)
+
+    monkeypatch.setattr(db, "read", read)
+    with pytest.raises(GSABConnectionError, match="certificate"):
+        await asyncio.wait_for(db.watch(interval=0.001).__anext__(), 1)
 
 
 async def test_query_coerces_schema_columns_and_reuses_authorized_session(monkeypatch):
