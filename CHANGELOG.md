@@ -5,6 +5,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-31
+
+Reads and writes that take less time and memory, and fixes for lost networks, certificates and policy files.
+
 ### Changed
 - **Reads are faster and use less memory.** A row's other columns are converted only when it matches the filter, falls inside `limit` / `offset` and is named in `fields`. On 20,000 rows of 10 columns, `get()`, `count()` and `read(limit=10)` take about a tenth of the time they did, a full `read()` about half, with a third less memory. Writes, which read the tab first, gain too. Results, errors and the number of API calls are the same, with one exception: when a float column holds NaN, any sort on that column, in either direction, can return rows in a different order than before. NaN has no place in an order, so the old one was arbitrary too.
 
