@@ -88,6 +88,29 @@ def _keyring():
         return None
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write a file in CONFIG_DIR atomically, readable by this user only."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        os.chmod(CONFIG_DIR, 0o700)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.stem}.", dir=CONFIG_DIR)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+            temp_file.write(text)
+        fd = -1  # os.fdopen's context manager owns and closes the descriptor now.
+        os.replace(temp_name, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(temp_name)
+        raise
+
+
 def _save(creds: Credentials) -> None:
     """Store the token in the OS keychain when available, else an atomic 0600 file."""
     data = creds.to_json()
@@ -99,25 +122,7 @@ def _save(creds: Credentials) -> None:
             return
         except Exception:
             pass
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with contextlib.suppress(OSError):
-        os.chmod(CONFIG_DIR, 0o700)
-    fd, temp_name = tempfile.mkstemp(prefix=".token.", dir=CONFIG_DIR)
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
-            temp_file.write(data)
-        fd = -1  # os.fdopen's context manager owns and closes the descriptor now.
-        os.replace(temp_name, TOKEN_PATH)
-        os.chmod(TOKEN_PATH, 0o600)
-    except Exception:
-        if fd >= 0:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-        with contextlib.suppress(OSError):
-            os.unlink(temp_name)
-        raise
+    _write_private(TOKEN_PATH, data)
 
 
 def _read_token() -> str | None:
@@ -278,9 +283,15 @@ def login(
             "Alternatively, skip this and use `gcloud auth application-default login`."
         )
 
-    flow = InstalledAppFlow.from_client_config(_load_client_config(secrets), _scopes(scopes))
+    config = _load_client_config(secrets)
+    flow = InstalledAppFlow.from_client_config(config, _scopes(scopes))
     creds = flow.run_local_server(port=0, open_browser=not no_browser)
     _save(creds)
+    if secrets == _bundled_client_secret():
+        # gsab-js signs in with this copy. It is not client_secret.json, which
+        # _client_secrets() prefers: an old copy there would outlive a rotated client.
+        with contextlib.suppress(OSError):
+            _write_private(CONFIG_DIR / "bundled_client.json", json.dumps(config))
     return creds
 
 

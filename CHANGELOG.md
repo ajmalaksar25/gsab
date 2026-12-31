@@ -8,6 +8,9 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ### Changed
 - **Reads are faster and use less memory.** A row's other columns are converted only when it matches the filter, falls inside `limit` / `offset` and is named in `fields`. On 20,000 rows of 10 columns, `get()`, `count()` and `read(limit=10)` take about a seventh of the time they did, a full `read()` about half, with a third less memory. Writes, which read the tab first, gain too. Results, errors and the number of API calls are the same.
 
+### Added
+- **`gsab auth login` shares its bundled OAuth client with gsab-js**: signing in with it writes a copy to `bundled_client.json` in gsab's config folder, refreshed on every such login.
+
 ### Fixed
 - **A lost network raises `ConnectionError`** and is retried, whatever form it takes: "network is unreachable" and TLS failures came out as a raw `OSError`, which also ended a `watch()`.
 - **`gsab doctor --live` exits with 1 when a step fails.** It printed "All good" and exited with 0.
