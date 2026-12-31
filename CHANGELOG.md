@@ -6,18 +6,19 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ## [Unreleased]
 
 ### Changed
-- **Reads are faster and use less memory.** A row's other columns are converted only when it matches the filter, falls inside `limit` / `offset` and is named in `fields`. On 20,000 rows of 10 columns, `get()`, `count()` and `read(limit=10)` take about a tenth of the time they did, a full `read()` about half, with a third less memory. Writes, which read the tab first, gain too. Results, errors and the number of API calls are the same.
+- **Reads are faster and use less memory.** A row's other columns are converted only when it matches the filter, falls inside `limit` / `offset` and is named in `fields`. On 20,000 rows of 10 columns, `get()`, `count()` and `read(limit=10)` take about a tenth of the time they did, a full `read()` about half, with a third less memory. Writes, which read the tab first, gain too. Results, errors and the number of API calls are the same, with one exception: when a float column holds NaN, any sort on that column, in either direction, can return rows in a different order than before. NaN has no place in an order, so the old one was arbitrary too.
 
 ### Added
 - **`gsab auth login` shares its bundled OAuth client with gsab-js**: signing in with it writes a copy to `bundled_client.json` in gsab's config folder, refreshed on every such login.
 
 ### Fixed
-- **A lost network raises `ConnectionError`** and is retried, whatever form it takes: "network is unreachable" and TLS failures came out as a raw `OSError`, which also ended a `watch()`.
+- **A lost network raises `ConnectionError`** and is retried, whatever form it takes: "network is unreachable" and dropped TLS connections came out as a raw `OSError`, which also ended a `watch()`.
+- **A certificate that cannot be verified raises `ConnectionError` at once**, with a message that names the certificate, and ends a `watch()`. It came out as a raw `ssl.SSLCertVerificationError`.
 - **`gsab doctor --live` exits with 1 when a step fails.** It printed "All good" and exited with 0.
 - **`delete_sheet()` without the Drive API clears every column with data**, not only as many as the schema has fields.
 - **With no connection, the CLI looks for a newer gsab once a day**, not on every command, which cost up to 1.5 seconds each.
 - A JSON field's `default` can hold dates, as inserted values can.
-- `Schema` mistakes (two primary keys, a repeated or unknown field) raise `ValidationError`, still a `ValueError`, and `AccessPolicy.load()` raises it for a file that is not a JSON object, which closed the TUI.
+- `Schema` mistakes (two primary keys, a repeated or unknown field) raise `ValidationError`, still a `ValueError`, and `AccessPolicy.load()` raises it for a file that is not a JSON object or a share role that is not text. Both closed the TUI.
 
 ## [0.12.0] — 2026-12-26
 
