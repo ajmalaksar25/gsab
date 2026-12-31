@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 import types
@@ -24,11 +25,13 @@ _GVIZ_DATE = re.compile(
 
 def _parse_gviz_date(value: str) -> date | None:
     """Parse gviz's Date(...) literal (its month is 0-indexed) into date/datetime."""
+    if "Date(" not in value:
+        return None
     match = _GVIZ_DATE.fullmatch(value.strip())
     if not match:
         return None
     year, month, day, hour, minute, second, millisecond = match.groups()
-    month_number = int(month) + 1  # JavaScript/gviz months are 0-indexed.
+    month_number = int(month) + 1
     if hour is None:
         return date(int(year), month_number, int(day))
     microsecond = int(millisecond or 0) * 1000
@@ -48,6 +51,9 @@ class FieldType(Enum):
     DATETIME = "datetime"
     JSON = "json"
     ENCRYPTED = "encrypted"
+
+    # Enum hashes a member's name in Python code, on every converter lookup.
+    __hash__ = object.__hash__
 
 
 @dataclass
@@ -100,13 +106,7 @@ class Field:
                 raise ValidationError(
                     f"Could not build the default for field '{self.name}': {e}"
                 ) from e
-        if isinstance(self.default, (dict, list, set)):
-            return (
-                json.loads(json.dumps(self.default))
-                if isinstance(self.default, (dict, list))
-                else set(self.default)
-            )
-        return self.default
+        return copy.deepcopy(self.default)
 
     def _add_default_validations(self):
         if self.min_length is not None:
@@ -150,19 +150,13 @@ class Field:
             )
 
 
-_UNION_ORIGINS = {Union}
-if hasattr(types, "UnionType"):
-    _UNION_ORIGINS.add(types.UnionType)
-_NONE_TYPE = type(None)
-
-
 def _strip_optional(annotation: Any) -> tuple[Any, bool]:
     """Return ``(inner annotation, was_optional)`` for Optional/union annotations."""
     origin = get_origin(annotation)
-    if origin not in _UNION_ORIGINS:
+    if origin not in (Union, types.UnionType):
         return annotation, False
     args = get_args(annotation)
-    inner = [arg for arg in args if arg is not _NONE_TYPE]
+    inner = [arg for arg in args if arg is not types.NoneType]
     if len(inner) == len(args):
         return annotation, False
     if len(inner) != 1:
@@ -543,12 +537,12 @@ class Schema:
         pks = []
         for field in self.fields:
             if field.name in field_names:
-                raise ValueError(f"Duplicate field name: {field.name}")
+                raise ValidationError(f"Duplicate field name: {field.name}")
             field_names.add(field.name)
             if field.primary_key:
                 pks.append(field.name)
         if len(pks) > 1:
-            raise ValueError(
+            raise ValidationError(
                 f"A schema can have at most one primary_key (got {pks}). "
                 "Composite keys aren't supported — use a single key column."
             )
@@ -557,7 +551,7 @@ class Schema:
         """Validate one value against its field's type and constraints."""
         field = self._field_map.get(field_name)
         if not field:
-            raise ValueError(f"Unknown field: {field_name}")
+            raise ValidationError(f"Unknown field: {field_name}")
         if value is None:
             if field.required and not field.has_default:
                 return [f"Field {field_name} is required"]

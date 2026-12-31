@@ -206,8 +206,10 @@ async def test_filters_use_the_same_text_form_as_stored_rows(monkeypatch):
 async def test_columns_moved_or_renamed_while_running_are_followed(monkeypatch):
     built, conn = attached(monkeypatch, [["id", "name"], ["1", "Ann"]])
     assert await tool(built, "read", "columns")("S") == ["id", "name"]
+    in_progress = built._gsab_state.managers["S"]
     conn.grid = [["full name", "id"], ["Ann", "1"]]
     assert await tool(built, "read", "columns")("S") == ["full name", "id"]
+    assert list(in_progress.schema._field_map) == ["id", "name"]
     await tool(built, "write", "insert")("S", {"id": 2, "full name": "Bob"})
     assert conn.appended == [[["Bob", "2"]]]
     assert conn.updated == []

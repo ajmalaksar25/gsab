@@ -1,10 +1,11 @@
 import asyncio
-import contextlib
 import inspect
 import logging
 import os
+import ssl
+import sys
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
@@ -25,13 +26,16 @@ from ._charts import _CHART_TYPES as _CHART_TYPES
 from ._charts import add_chart_request, chart_spec, validate_chart_args
 from ._rows import _OPERATORS as _OPERATORS
 from ._rows import (
+    GridColumn,
+    GridRow,
     PlannedWrite,
     _col_letter,
     _quote_tab,
-    decode_cell,
-    decode_grid_records,
+    build_record,
+    cell_decoder,
     encode_cell,
     filter_fields,
+    grid_columns,
     has_condition,
     infer_header_names,
     locate_columns,
@@ -39,10 +43,10 @@ from ._rows import (
     materialize_unique_defaults,
     normalize_projection,
     normalize_sort_keys,
+    scan_grid,
     select_tab_properties,
-    sort_records,
+    sort_rows,
     typed_filters,
-    update_field_cells,
     validate_count,
     validate_final_uniqueness,
 )
@@ -78,7 +82,7 @@ class SheetManager:
         self.schema = schema
         self._sheet_id = None
         self._tab_id_cache: dict[tuple[str, str], int] = {}
-        self._headers: list[Any] = []  # row 1 as last read; empty until then
+        self._headers: list[Any] = []
         self._drive_service = None
         self._drive_lock = threading.Lock()
         self.policy = policy or AccessPolicy()
@@ -108,12 +112,13 @@ class SheetManager:
 
     @sheet_id.setter
     def sheet_id(self, value: str | None) -> None:
-        # Tab ids and headers belong to one spreadsheet. Changing the binding must never
-        # reuse metadata fetched for the previous one.
         if value != self._sheet_id:
-            self._tab_id_cache.clear()
-            self._headers = []
+            self._forget_tab_metadata()
         self._sheet_id = value
+
+    def _forget_tab_metadata(self) -> None:
+        self._tab_id_cache.clear()
+        self._headers = []
 
     def _require_sheet(self) -> None:
         """Ensure a spreadsheet is bound (and policy-allowed) before an operation runs."""
@@ -166,7 +171,6 @@ class SheetManager:
         values = result.get("values") or []
         self._headers = [str(header) for header in values[0]] if values else []
         if self._headers:
-            # Columns with data but no header still count towards the tab's right end.
             width = max(len(row) for row in values)
             self._headers += [None] * (width - len(self._headers))
         return values
@@ -183,12 +187,12 @@ class SheetManager:
         """Return each field's live column, first adding the headers the tab lacks."""
         if self._headers and not self._field_map.keys() <= set(self._headers):
             await self._read_values()
-        headers = self._headers  # other tasks may re-read it while this one awaits
-        missing = [name for name in self._field_map if name not in headers]
+        headers_before_write = self._headers
+        missing = [name for name in self._field_map if name not in headers_before_write]
         if missing:
-            await self._ensure_width(len(headers) + len(missing))
-            await self._write_header(missing, after=headers)
-        return locate_columns(self._field_map, headers + missing)
+            await self._ensure_width(len(headers_before_write) + len(missing))
+            await self._write_header(missing, after=headers_before_write)
+        return locate_columns(self._field_map, headers_before_write + missing)
 
     async def _ensure_width(self, width: int) -> None:
         meta = await execute(
@@ -231,27 +235,16 @@ class SheetManager:
         traceback: TracebackType | None,
     ) -> bool:
         """Close connection resources owned by the manager; never deletes sheet data."""
-        closer = getattr(self.connection, "aclose", None)
-        if not callable(closer):
-            closer = getattr(self.connection, "close", None)
-        if callable(closer):
-            result = closer()
+        close = getattr(self.connection, "aclose", None) or getattr(self.connection, "close", None)
+        if close is not None:
+            result = close()
             if inspect.isawaitable(result):
                 await result
-            return False
-
-        # Duck-typed/test connections may not expose close(). Close the persistent
-        # authorized gviz session directly when one is visible.
-        session = getattr(self.connection, "_authorized_session", None)
-        if session is not None:
-            close = getattr(session, "close", None)
-            if callable(close):
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
-            with contextlib.suppress(AttributeError):
-                self.connection._authorized_session = None
         return False
+
+    def _new_tab_width(self) -> int:
+        """Google's default width, or enough for every field and a chart beside them."""
+        return max(26, len(self.schema.fields) + 2)
 
     async def create_sheet(self, title: str) -> str:
         """Create a new sheet with the defined schema."""
@@ -263,9 +256,7 @@ class SheetManager:
                 {
                     "properties": {
                         "title": self.schema.name,
-                        # Sheets default to 26 columns; size wide grids up front so schemas
-                        # beyond Z accept writes, with two spare columns for chart anchoring.
-                        "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
+                        "gridProperties": {"columnCount": self._new_tab_width()},
                     },
                     "data": [{"rowData": {"values": self._create_header_row()}}],
                 }
@@ -297,21 +288,14 @@ class SheetManager:
             "addSheet": {
                 "properties": {
                     "title": self.schema.name,
-                    "gridProperties": {"columnCount": max(26, len(self.schema.fields) + 2)},
+                    "gridProperties": {"columnCount": self._new_tab_width()},
                 }
             }
         }
         result = await self._batch_update([request], op="create_tab", idempotent=False)
-        properties = (result.get("replies") or [{}])[0].get("addSheet", {}).get("properties", {})
-        tab_id = properties.get("sheetId")
-
+        tab_id = result["replies"][0]["addSheet"]["properties"]["sheetId"]
         await self._write_header(list(self._field_map))
-        # Cache only after both tab creation and header initialization succeed.
-        if tab_id is not None:
-            self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
-        else:
-            # Some test doubles and older client responses omit the reply; resolve by title.
-            tab_id = await self._tab_id()
+        self._tab_id_cache[(self.sheet_id, self.schema.name)] = tab_id
         logger.info("Created tab %s in sheet %s", self.schema.name, self.sheet_id)
         self.policy.emit(
             {
@@ -332,7 +316,6 @@ class SheetManager:
             tab_id = await self._tab_id()
         except NotFoundError:
             return await self.create_tab()
-        # If an earlier create_tab() failed after adding the grid, row 1 may still be empty.
         await self._read_values("!1:1", op="ensure_tab")
         if not self._headers:
             await self._write_header(list(self._field_map))
@@ -428,18 +411,9 @@ class SheetManager:
         if errors:
             raise ValidationError(f"Validation errors: {', '.join(errors)}")
 
-    def _check_final_unique(
-        self,
-        writes: list[PlannedWrite],
-        all_records: list[dict[str, Any]],
-        *,
-        exclude_fields: set[str] | None = None,
-    ) -> None:
-        validate_final_uniqueness(self.schema, all_records, writes, exclude_fields=exclude_fields)
-
     def _decode_value(self, field, value: Any) -> Any:
         """Decrypt (if flagged) and convert a raw cell to the field's Python type."""
-        return decode_cell(self.schema, self.encryptor, field, value)
+        return cell_decoder(self.encryptor, field)(value)
 
     async def insert(self, data: dict[str, Any]) -> dict[str, Any]:
         """Insert a single record. Returns the stored row, as read() would give it."""
@@ -468,23 +442,24 @@ class SheetManager:
         self.policy.emit({"op": "insert", "sheet_id": self.sheet_id, "count": len(rows)})
         if not returning:
             return len(rows)
-        return [self._stored_record(row, columns) for row in rows]
+        return self._stored_records(rows, columns)
 
-    def _stored_record(self, row: list[Any], columns: dict[str, int]) -> dict[str, Any]:
-        """Decode written cells (schema field order) into a record in the sheet's column order."""
-        cells = dict(zip(self._field_map, row, strict=True))
-        return {
-            name: self._decode_value(self._field_map[name], cells[name])
-            for name in sorted(columns, key=columns.get)
-        }
+    def _stored_records(
+        self, rows: list[list[Any]], columns: dict[str, int]
+    ) -> list[dict[str, Any]]:
+        """Decode written rows (schema field order) into records in the sheet's column order."""
+        written = grid_columns(list(self._field_map), self._field_map, self.encryptor)
+        written.sort(key=lambda column: columns[column.name])
+        return [build_record(written, row, {}) for row in rows]
 
     async def _append_rows(self, rows: list[list[Any]]) -> dict[str, int]:
         """Append encoded rows (schema field order), each cell under its live header."""
         located = await self._write_columns()
         columns = list(located.values())
+        width = max(columns) + 1
         lines = []
         for row in rows:
-            line: list[Any] = [None] * (max(columns) + 1)  # None leaves other columns untouched
+            line: list[Any] = [None] * width
             for column, value in zip(columns, row, strict=True):
                 line[column] = value
             lines.append(line)
@@ -502,9 +477,11 @@ class SheetManager:
 
     async def _check_unique(self, records: list[dict[str, Any]]) -> None:
         """Reject a batch that would duplicate any `unique`/`primary_key` field."""
-        existing = await self._read_indexed() if self.schema.unique_fields else []
+        if not self.schema.unique_fields:
+            return
+        existing = await self._read_indexed(fields=[f.name for f in self.schema.unique_fields])
         writes = [PlannedWrite(record, insert=True, context="insert") for record in records]
-        self._check_final_unique(writes, existing)
+        validate_final_uniqueness(self.schema, existing, writes)
 
     async def from_dataframe(self, df) -> int:
         """Insert every row of a pandas DataFrame in bulk. Returns the number inserted."""
@@ -532,28 +509,6 @@ class SheetManager:
             for field in self.schema.fields
         ]
 
-    @staticmethod
-    def _validate_count(value: Any, name: str) -> int:
-        return validate_count(value, name)
-
-    def _sort_keys(self, sort: str | Sequence[str] | None) -> list[tuple[str, bool]]:
-        """Normalize read() sort input to ``[(field, descending), ...]``."""
-        return normalize_sort_keys(sort, self._field_map)
-
-    def _projection(self, fields: str | Sequence[str] | None) -> list[str] | None:
-        """Normalize and validate the optional read() field projection."""
-        return normalize_projection(fields, self._field_map)
-
-    @staticmethod
-    def _compare_scalar(left: Any, right: Any) -> int:
-        from ._rows import compare_scalar
-
-        return compare_scalar(left, right)
-
-    def _sort_records(self, records: list[dict[str, Any]], keys: list[tuple[str, bool]]) -> None:
-        """Stable multi-key sort; None values always sort last, even descending."""
-        sort_records(records, keys)
-
     async def read(
         self,
         filters: dict[str, Any] | None = None,
@@ -570,23 +525,25 @@ class SheetManager:
         nothing). update(), delete() and count() take the same filters.
         """
         if limit is not None:
-            self._validate_count(limit, "limit")
-        self._validate_count(offset, "offset")
-        sort_keys = self._sort_keys(sort)
-        projection = self._projection(fields)
+            validate_count(limit, "limit")
+        validate_count(offset, "offset")
+        sort_keys = normalize_sort_keys(sort, self._field_map)
+        projection = normalize_projection(fields, self._field_map)
         self._require_sheet()
         if limit == 0:
             records = []
         else:
-            records = await self._read_indexed(filters)
-            for record in records:
-                record.pop("_row_index", None)
-        if sort_keys:
-            self._sort_records(records, sort_keys)
-        if offset:
-            records = records[offset:]
-        if limit is not None:
-            records = records[:limit]
+            columns, rows = await self._scan(filters, [name for name, _ in sort_keys])
+            if sort_keys:
+                rows = sort_rows(list(rows), sort_keys)
+            if projection is not None:
+                columns = [column for column in columns if column.name in projection]
+            wanted = range(offset, sys.maxsize if limit is None else offset + limit)
+            records = [
+                build_record(columns, row.cells, row.decoded)
+                for n, row in enumerate(rows)
+                if n in wanted
+            ]
         if projection is not None:
             records = [{name: record.get(name) for name in projection} for record in records]
         self.policy.emit({"op": "read", "sheet_id": self.sheet_id, "count": len(records)})
@@ -618,8 +575,8 @@ class SheetManager:
 
     async def count(self, filters: dict[str, Any] | None = None) -> int:
         """Count rows matching the optional filters."""
-        rows = await self._read_indexed(filters)
-        count = len(rows)
+        _, rows = await self._scan(filters)
+        count = sum(1 for _ in rows)
         self.policy.emit({"op": "count", "sheet_id": self.sheet_id, "count": count})
         return count
 
@@ -633,7 +590,6 @@ class SheetManager:
         """Identity for diffing in `watch()`: the key field, else the whole row."""
         if key:
             return record.get(key)
-        # No key — fall back to the full row (stringified so it's hashable).
         return tuple(str(record.get(f.name)) for f in self.schema.fields)
 
     async def watch(
@@ -653,16 +609,14 @@ class SheetManager:
             try:
                 rows = await self.read(filters)
             except (GSABConnectionError, QuotaExceededError, APIError) as e:
-                # A watcher should survive a dropped connection or a burst of rate limiting;
-                # the retry layer has already backed off, so skip this poll and recover.
+                if isinstance(e.__cause__, ssl.SSLCertVerificationError):
+                    raise
                 logger.warning("watch poll failed transiently; retrying next interval: %s", e)
                 await asyncio.sleep(interval)
                 continue
             current = {}
             for record in rows:
                 row_key = self._row_key(record, key)
-                # Rows still being edited often have no key yet. They are incomplete input,
-                # not one shared "" identity to diff against.
                 if key and row_key in (None, ""):
                     continue
                 current[row_key] = record
@@ -679,16 +633,22 @@ class SheetManager:
             first = False
             await asyncio.sleep(interval)
 
-    async def _read_indexed(self, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """Read rows with their 0-based sheet row index for update/delete machinery."""
+    async def _scan(
+        self, filters: dict[str, Any] | None = None, fields: Iterable[str] = ()
+    ) -> tuple[list[GridColumn], Iterator[GridRow]]:
+        """Read the tab; return its columns and its matching rows, with ``fields`` decoded."""
         self._require_sheet()
         await self._ensure_connected()
-        return decode_grid_records(
-            await self._read_values(),
-            self._field_map,
-            self._decode_value,
-            typed_filters(self.schema, filters),
-        )
+        values = await self._read_values()
+        columns = grid_columns(values[0] if values else [], self._field_map, self.encryptor)
+        return columns, scan_grid(values, columns, typed_filters(self.schema, filters), fields)
+
+    async def _read_indexed(
+        self, filters: dict[str, Any] | None = None, fields: Iterable[str] = ()
+    ) -> dict[int, dict[str, Any]]:
+        """Map the 0-based sheet index of each matching row to its ``fields``."""
+        _, rows = await self._scan(filters, fields)
+        return {row.index: row.decoded for row in rows}
 
     def column(self, field_name: str) -> str:
         """Return the spreadsheet column letter (A, B, …) for a schema field.
@@ -753,10 +713,20 @@ class SheetManager:
 
     async def _write_changes(self, changes: list[tuple[int, dict[str, Any]]], *, op: str) -> None:
         """Write only the changed cells, so concurrent edits to other fields aren't clobbered."""
-        columns = await self._write_columns()
-        data: list[dict[str, Any]] = []
-        for row_index, values in changes:
-            data.extend(update_field_cells(self.schema, columns, row_index, values, self._cell))
+        tab = _quote_tab(self.schema.name)
+        columns = {
+            name: f"{tab}!{_col_letter(index)}"
+            for name, index in (await self._write_columns()).items()
+        }
+        data = [
+            {
+                "range": f"{columns[field.name]}{row_index + 1}",
+                "values": [[self._cell(field, values[field.name])]],
+            }
+            for row_index, values in changes
+            for field in self.schema.fields
+            if field.name in values
+        ]
         if data:
             await self._batch_values(data, op=op)
 
@@ -782,23 +752,19 @@ class SheetManager:
         self._ensure_known_fields(filter_fields(filters), "update filters")
         self._ensure_known_fields(updates, "update")
         self._validate_supplied_fields(updates, reject_required_empty=True)
-        all_records = await self._read_indexed()
+        written_unique = {f.name for f in self.schema.unique_fields if f.name in updates}
+        rows = await self._read_indexed(fields={*filter_fields(filters), *written_unique})
         typed = typed_filters(self.schema, filters)
-        matching_records = [r for r in all_records if matches_filters(r, typed)]
-        if not matching_records:
+        targets = tuple(index for index, row in rows.items() if matches_filters(row, typed))
+        if not targets:
             logger.info("No rows found matching the filters")
             return 0
         planned_updates = materialize_unique_defaults(self.schema, updates)
-        targets = tuple(record["_row_index"] for record in matching_records)
-        self._check_final_unique(
-            [PlannedWrite(planned_updates, targets, context="update")], all_records
-        )
+        validate_final_uniqueness(self.schema, rows, [PlannedWrite(planned_updates, targets)])
 
         await self._write_changes([(index, planned_updates) for index in targets], op="update")
-        self.policy.emit(
-            {"op": "update", "sheet_id": self.sheet_id, "count": len(matching_records)}
-        )
-        return len(matching_records)
+        self.policy.emit({"op": "update", "sheet_id": self.sheet_id, "count": len(targets)})
+        return len(targets)
 
     async def upsert(self, data: dict[str, Any], *, key: str | None = None) -> str:
         """Insert ``data``, or update the existing row with the same key."""
@@ -817,13 +783,14 @@ class SheetManager:
             return {"inserted": 0, "updated": 0}
 
         await self._ensure_connected()
-        existing = await self._read_indexed()
-        by_key: dict[Any, list[dict[str, Any]]] = {}
-        for record in existing:
-            by_key.setdefault(record.get(key), []).append(record)
+        unique = [field.name for field in self.schema.unique_fields]
+        existing = await self._read_indexed(fields=[key, *unique])
+        by_key: dict[Any, list[int]] = {}
+        for index, row in existing.items():
+            by_key.setdefault(row.get(key), []).append(index)
 
         to_append, changes, writes = self._plan_upserts(deduped, by_key)
-        self._check_final_unique(writes, existing, exclude_fields={key})
+        validate_final_uniqueness(self.schema, existing, writes, exclude_fields={key})
         if changes:
             await self._write_changes(changes, op="upsert")
         if to_append:
@@ -855,7 +822,6 @@ class SheetManager:
     def _dedupe_upsert_records(
         self, records: list[dict[str, Any]], key: str, key_field
     ) -> dict[Any, dict[str, Any]]:
-        # Last write wins inside one batch.
         deduped: dict[Any, dict[str, Any]] = {}
         for record in records:
             self._ensure_known_fields(record, "upsert")
@@ -868,7 +834,7 @@ class SheetManager:
     def _plan_upserts(
         self,
         deduped: dict[Any, dict[str, Any]],
-        by_key: dict[Any, list[dict[str, Any]]],
+        by_key: dict[Any, list[int]],
     ) -> tuple[list[list[Any]], list[tuple[int, dict[str, Any]]], list[PlannedWrite]]:
         to_append: list[list[Any]] = []
         changes: list[tuple[int, dict[str, Any]]] = []
@@ -878,7 +844,7 @@ class SheetManager:
             if matches:
                 planned_record = materialize_unique_defaults(self.schema, record)
                 self._validate_supplied_fields(planned_record, reject_required_empty=True)
-                targets = tuple(row["_row_index"] for row in matches)
+                targets = tuple(matches)
                 writes.append(PlannedWrite(planned_record, targets, context="upsert"))
                 changes.extend((index, planned_record) for index in targets)
             else:
@@ -901,21 +867,18 @@ class SheetManager:
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
         self._ensure_known_fields(filter_fields(filters), "delete filters")
-        rows = await self._read_indexed(filters)
-        if not rows:
+        indices = list(await self._read_indexed(filters))
+        if not indices:
             return 0
 
-        # Always resolve the live tab id before destructive row deletion so a tab
-        # renamed/replaced in Google Sheets never deletes rows from the wrong tab.
         sheet_id = await self._tab_id(refresh=True)
-        indices = sorted({record["_row_index"] for record in rows})
         ranges: list[list[int]] = []
         for i in indices:
             if ranges and ranges[-1][1] == i:
                 ranges[-1][1] = i + 1
             else:
                 ranges.append([i, i + 1])
-        # Highest first so deleting a range never shifts the ones still to delete.
+        bottom_up = reversed(ranges)
         requests = [
             {
                 "deleteDimension": {
@@ -927,7 +890,7 @@ class SheetManager:
                     }
                 }
             }
-            for start, end in reversed(ranges)
+            for start, end in bottom_up
         ]
         if not filters:
             # Google refuses to delete every unfrozen row, so leave a blank one.
@@ -937,11 +900,9 @@ class SheetManager:
         self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(indices)})
         return len(indices)
 
-    async def _grid_extent(self) -> tuple:
+    async def _whole_tab_extent(self) -> tuple:
         """Return ``(sheetId, row_count)`` where row_count includes the header row."""
         sheet_id = await self._tab_id()
-        # Reading the whole tab (not A:A) counts rows whose key column is blank but which
-        # have data in another column, so charts don't silently truncate their source range.
         return sheet_id, len(await self._read_values(op="extent"))
 
     async def chart(
@@ -958,7 +919,7 @@ class SheetManager:
         self.policy.ensure_writable("chart")
         kind, y_fields = validate_chart_args(kind, x, y, self._field_map)
         await self._ensure_connected()
-        sheet_id, rows = await self._grid_extent()
+        sheet_id, rows = await self._whole_tab_extent()
         if rows <= 1:
             raise ValidationError("No data rows to chart — insert records first.")
 
@@ -1001,7 +962,6 @@ class SheetManager:
         """Return the cached Drive v3 client for ownership-level ops on sheets GSAB created."""
         with self._drive_lock:
             if self._drive_service is None:
-                # MemoryConnection brings its own.
                 self._drive_service = getattr(self.connection, "drive_service", None) or build(
                     "drive", "v3", credentials=self.connection.credentials
                 )
@@ -1062,7 +1022,7 @@ class SheetManager:
             )
             logger.info("Revoked public access: %s", self.sheet_id)
         except NotFoundError:
-            pass  # already not shared — nothing to revoke
+            pass
         self.policy.emit({"op": "unshare", "sheet_id": self.sheet_id})
 
     async def delete_sheet(self, confirm: bool = False) -> None:
@@ -1088,14 +1048,11 @@ class SheetManager:
                 raise
             logger.warning("Drive API unavailable; clearing sheet contents instead.")
 
-        # Fallback: clear all data rows when the Drive API isn't enabled.
+        width = max(map(len, await self._read_values()), default=0)
+        last = _col_letter(max(width, len(self.schema.fields), 1) - 1)
         await execute(
             self._values().clear(
-                spreadsheetId=sheet_id,
-                range=(
-                    f"{_quote_tab(self.schema.name)}!A2:"
-                    f"{_col_letter(max(0, len(self.schema.fields) - 1))}"
-                ),
+                spreadsheetId=sheet_id, range=f"{_quote_tab(self.schema.name)}!A2:{last}"
             ),
             op="clear",
         )

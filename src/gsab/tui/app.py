@@ -62,10 +62,7 @@ class PolicyConsole(App):
         super().__init__()
         self.policy_path = policy_path
         self.policy = AccessPolicy.load(policy_path) if policy_path else AccessPolicy()
-        # In-memory source of truth for the allowlist (avoids reading deferred widgets).
         self._sheets: list[str] = list(self.policy.allowed_sheets or [])
-
-    # --- layout --------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -146,11 +143,8 @@ class PolicyConsole(App):
             yield Switch(value=value, id=wid)
 
     def on_mount(self) -> None:
-        # Wire the live feed: every emit() on this policy lands in the RichLog.
         self.policy.on_activity = self._emit_to_feed
         self._log("[dim]policy loaded — edit it, probe it, watch ops here[/dim]")
-
-    # --- feed plumbing (post_message is thread-safe, so a worker SheetManager is fine) ---
 
     def _emit_to_feed(self, event: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
@@ -163,8 +157,6 @@ class PolicyConsole(App):
 
     def _log(self, line: str) -> None:
         self.query_one("#feed", RichLog).write(line)
-
-    # --- policy edits --------------------------------------------------------
 
     @on(Switch.Changed, "#read_only")
     def _e_read_only(self, e: Switch.Changed) -> None:
@@ -191,8 +183,6 @@ class PolicyConsole(App):
     def _e_max_role(self, e: Select.Changed) -> None:
         if e.value is not Select.NULL:
             self.policy.max_share_role = str(e.value)
-
-    # --- allowlist -----------------------------------------------------------
 
     def _sync_allowlist(self) -> None:
         if self.query_one("#allowlist_enabled", Switch).value:
@@ -224,8 +214,6 @@ class PolicyConsole(App):
             self._render_allowlist()
             self._sync_allowlist()
 
-    # --- save / load ---------------------------------------------------------
-
     def action_save(self) -> None:
         self._save()
 
@@ -248,8 +236,6 @@ class PolicyConsole(App):
         except (OSError, ValueError, GSABError) as e:
             self.notify(f"could not load {path}: {e}", severity="error")
             return
-        # Mutate the existing policy object in place: a SheetManager constructed with
-        # `policy=console.policy` must keep seeing reloads through the object it already holds.
         for field in fields(loaded):
             if field.name == "on_activity":
                 continue
@@ -271,8 +257,6 @@ class PolicyConsole(App):
         self.query_one("#allowlist_enabled", Switch).value = p.allowed_sheets is not None
         self._render_allowlist()
 
-    # --- probe ---------------------------------------------------------------
-
     @on(Button.Pressed, "#check")
     def _check(self) -> None:
         op = str(self.query_one("#op", Select).value)
@@ -282,14 +266,11 @@ class PolicyConsole(App):
         role = None if rv is Select.NULL else str(rv)
         try:
             allowed, detail = probe(self.policy, op, sheet_id, confirm=confirm, share_role=role)
-        except GSABError as e:  # a probe must never tear the UI down
+        except GSABError as e:
             self.post_message(ActivityLogged(f"{op} {sheet_id or ''} — {e}", blocked=True))
             self.notify(str(e), severity="error")
             return
         if allowed:
-            # Fire the real emit path so the feed shows exactly what on_activity would get.
-            # A blank probe role means the policy default; resolve it so the feed records
-            # the role share() would actually apply.
             event_role = self.policy.resolve_share_role(role) if op == "share" else role
             self.policy.emit(event_for(op, sheet_id, event_role))
             self.notify(detail)

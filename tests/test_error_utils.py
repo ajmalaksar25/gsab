@@ -1,7 +1,9 @@
 import asyncio
+import errno
 import http.client
 import json
 import socket
+import ssl
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -117,8 +119,62 @@ async def test_retryable_network_errors_are_retried_and_non_idempotent_writes_ar
     dns = FailingThenOK(httplib2.ServerNotFoundError("dns unavailable"))
     assert await errors_module.execute(dns, retries=1, base_delay=0) == {"ok": True}
 
+    offline = FailingThenOK(OSError(errno.ENETUNREACH, "Network is unreachable"))
+    assert await errors_module.execute(offline, retries=1, base_delay=0) == {"ok": True}
+    tls = FailingThenOK(ssl.SSLError("handshake failure"), fails=3)
+    with pytest.raises(GSABConnectionError, match="Check your connection"):
+        await errors_module.execute(tls, retries=1, base_delay=0)
+
     write = FailingThenOK(http.client.IncompleteRead(b"partial"), fails=3)
     with pytest.raises(GSABConnectionError):
+        await errors_module.execute(write, retries=3, base_delay=0, idempotent=False)
+    assert write.calls == 1
+
+
+@pytest.mark.parametrize("idempotent", [True, False])
+async def test_certificate_failure_is_not_retried_and_names_the_certificate(idempotent):
+    cause = ssl.SSLCertVerificationError(1, "certificate verify failed: self-signed certificate")
+    req = FailingThenOK(cause)
+    with pytest.raises(GSABConnectionError, match="certificate.*self-signed") as caught:
+        await errors_module.execute(req, retries=3, base_delay=0, idempotent=idempotent)
+    assert req.calls == 1
+    assert caught.value.__cause__ is cause
+    assert "Check your connection" not in str(caught.value)
+    assert "may have applied" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("ca-bundle.pem"),
+        PermissionError("ca-bundle.pem"),
+        IsADirectoryError("ca-bundle.pem"),
+        NotADirectoryError("ca-bundle.pem"),
+    ],
+)
+async def test_local_file_errors_pass_through_without_a_retry(error):
+    req = FailingThenOK(error)
+    with pytest.raises(type(error), match="ca-bundle.pem"):
+        await errors_module.execute(req, retries=3, base_delay=0)
+    assert req.calls == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.ENETUNREACH, "Network is unreachable"),
+        ConnectionResetError("reset by peer"),
+        TimeoutError("timed out"),
+        ssl.SSLEOFError("EOF occurred in violation of protocol"),
+    ],
+)
+async def test_dropped_connections_are_retried_unless_the_write_could_repeat(error):
+    read = FailingThenOK(error)
+    assert await errors_module.execute(read, retries=1, base_delay=0) == {"ok": True}
+    assert read.calls == 2
+
+    write = FailingThenOK(error)
+    with pytest.raises(GSABConnectionError, match="may have applied it already"):
         await errors_module.execute(write, retries=3, base_delay=0, idempotent=False)
     assert write.calls == 1
 

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -31,8 +33,6 @@ app.add_typer(auth_app, name="auth")
 @app.callback()
 def _root(ctx: typer.Context) -> None:
     """Google Sheets as a Backend - auth and manage your sheets from the terminal."""
-    # Quiet, cached (once/day), opt-out-able "a newer gsab is available" notice → stderr.
-    # MCP stdio must stay protocol-clean, so `gsab mcp` never emits even that one line.
     if ctx.invoked_subcommand == "mcp":
         return
     from ..utils.update_check import notify_if_outdated
@@ -107,9 +107,7 @@ def help_cmd(
     if sub is None:
         typer.secho(f"No such command '{command}'. Try `gsab help`.", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
-    # Build a context for the subcommand without importing click directly
-    # (typer vendors it): ctx.parent.__class__ is the click Context class.
-    sub_ctx = ctx.parent.__class__(sub, info_name=command, parent=ctx.parent)
+    sub_ctx = typer.Context(sub, info_name=command, parent=ctx.parent)
     typer.echo(sub.get_help(sub_ctx))
 
 
@@ -178,13 +176,10 @@ def _pkg_dir(name: str) -> Path:
     return Path(str(files("gsab").joinpath(name)))
 
 
-def _skills_dir() -> Path:
-    return _pkg_dir("skills")
-
-
 def _skill_dirs() -> list[Path]:
-    root = _skills_dir()
-    return sorted(d for d in root.iterdir() if d.is_dir() and (d / "SKILL.md").exists())
+    return sorted(
+        d for d in _pkg_dir("skills").iterdir() if d.is_dir() and (d / "SKILL.md").exists()
+    )
 
 
 def _skill_description(skill_md: Path) -> str:
@@ -294,8 +289,6 @@ def _pandas_check() -> tuple[bool, str]:
 
 
 def _doctor_report() -> dict:
-    import sys
-
     info = _status()
     credential_source = _credential_source(info)
     authed = bool(credential_source)
@@ -380,8 +373,6 @@ def _run_live_doctor(report: dict, as_json: bool) -> None:
             as_json,
         )
 
-    import asyncio
-
     if not as_json:
         typer.echo("\nLive round-trip:")
     try:
@@ -390,12 +381,20 @@ def _run_live_doctor(report: dict, as_json: bool) -> None:
         _fail_live(report, f"Live check failed: {e}", as_json)
 
     report["live"] = _live_report(steps)
+    ok = report["live"]["ok"]
     if as_json:
         typer.echo(json.dumps(report, indent=2))
-        return
-    for label, good, detail in steps:
-        _check(label, good, detail)
-    typer.secho("\nAll good — GSAB can read and write your Google Sheets.", fg=typer.colors.GREEN)
+    else:
+        for label, good, detail in steps:
+            _check(label, good, detail)
+        if ok:
+            typer.secho(
+                "\nAll good — GSAB can read and write your Google Sheets.", fg=typer.colors.GREEN
+            )
+        else:
+            typer.secho("\nLive check failed: see the steps above.", fg=typer.colors.RED, err=True)
+    if not ok:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -491,8 +490,6 @@ def import_csv(
         fields.append(Field(str(col), types.get(inferred, FieldType.STRING), required=False))
     tab = re.sub(r"[^A-Za-z0-9_]+", "_", src.stem) or "data"
     schema = Schema(tab, fields)
-
-    import asyncio
 
     from ..core.connection import SheetConnection
     from ..core.sheet_manager import SheetManager

@@ -1,7 +1,5 @@
 """A quiet, non-blocking \"a newer gsab is out\" notice for the CLI."""
 
-from __future__ import annotations  # so `str | None` parses on Python 3.9
-
 import json
 import os
 import sys
@@ -11,7 +9,7 @@ import urllib.request
 from ..auth.resolver import CONFIG_DIR
 
 _CACHE = CONFIG_DIR / "update_check.json"
-_INTERVAL = 86400  # seconds — check PyPI at most once a day
+_INTERVAL_SECONDS = 86400
 _PYPI = "https://pypi.org/pypi/gsab/json"
 _TIMEOUT = 1.5
 
@@ -61,7 +59,7 @@ def _write_cache(latest: str) -> None:
 
 def _fetch_latest() -> str:
     req = urllib.request.Request(_PYPI, headers={"User-Agent": "gsab-update-check"})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310  # nosec B310
+    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # nosec B310
         return json.loads(r.read())["info"]["version"]
 
 
@@ -70,12 +68,11 @@ def latest_version() -> str | None:
     if os.getenv("GSAB_NO_UPDATE_CHECK") not in (None, "", "0"):
         return None
     cache = _read_cache()
-    if cache.get("latest") and (time.time() - cache.get("checked", 0)) < _INTERVAL:
-        return cache["latest"]
+    if time.time() - cache.get("checked", 0) < _INTERVAL_SECONDS:
+        return cache.get("latest") or None
     try:
         latest = _fetch_latest()
     except Exception:
-        # Remember we tried (keep the old value) so we don't hammer PyPI when offline.
         _write_cache(cache.get("latest", ""))
         return cache.get("latest") or None
     _write_cache(latest)

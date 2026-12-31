@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from gsab import AccessPolicy
@@ -88,6 +90,31 @@ def test_save_load_round_trip_canonicalizes_roles_and_ignores_unknown_keys(tmp_p
 
     path.write_text('{"allowed_sheets": "SHEET"}', encoding="utf-8")
     with pytest.raises(ValidationError):
+        AccessPolicy.load(str(path))
+
+
+def test_load_rejects_a_profile_that_is_not_an_object(tmp_path):
+    path = tmp_path / "policy.json"
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValidationError, match="expected a JSON object"):
+        AccessPolicy.load(str(path))
+
+
+@pytest.mark.parametrize("field", ["read_only", "allow_share", "confirm_destructive"])
+@pytest.mark.parametrize("value", ["false", "true", None])
+def test_load_names_the_switch_that_is_not_true_or_false(tmp_path, field, value):
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps({field: value}), encoding="utf-8")
+    with pytest.raises(ValidationError, match=f"{field} must be true or false"):
+        AccessPolicy.load(str(path))
+
+
+@pytest.mark.parametrize("field", ["default_share_role", "max_share_role"])
+@pytest.mark.parametrize("value", [None, 123, ["reader"]])
+def test_load_names_the_role_field_that_is_not_text(tmp_path, field, value):
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps({field: value}), encoding="utf-8")
+    with pytest.raises(ValidationError, match=field):
         AccessPolicy.load(str(path))
 
 

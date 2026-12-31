@@ -1,4 +1,5 @@
 import asyncio
+import ssl
 import threading
 
 import pytest
@@ -8,7 +9,14 @@ from gsab import AccessPolicy, Field, FieldType, Schema, SheetManager
 from gsab.core.sheet_manager import _col_letter, _quote_tab
 from gsab.exceptions import APIError, NotFoundError, PolicyError, ValidationError
 from gsab.exceptions import ConnectionError as GSABConnectionError
-from tests.conftest import FakeConnection, Request, full_schema, manager, pk_schema
+from tests.conftest import (
+    FailingThenOK,
+    FakeConnection,
+    Request,
+    full_schema,
+    manager,
+    pk_schema,
+)
 
 
 def wide_schema(tab="t", count=28):
@@ -89,6 +97,27 @@ async def test_create_tab_writes_header_caches_id_and_emits_activity():
     assert conn.updated[0]["body"]["values"] == [["id", "name", "age", "active", "day", "at"]]
     assert db._tab_id_cache[("SHEET", "t")] == 42
     assert events == [{"op": "create_tab", "sheet_id": "SHEET", "tab": "t", "tab_id": 42}]
+
+
+async def test_create_tab_remembers_the_tab_only_once_its_header_is_written(monkeypatch):
+    reply = {"replies": [{"addSheet": {"properties": {"sheetId": 42}}}]}
+    db = SheetManager(FakeConnection([], batch_reply=reply), pk_schema(), sheet_id="SHEET")
+
+    async def fail(names, after=()):
+        raise APIError("header write failed")
+
+    monkeypatch.setattr(db, "_write_header", fail)
+    with pytest.raises(APIError):
+        await db.create_tab()
+    assert db._tab_id_cache == {}
+
+
+async def test_another_spreadsheet_starts_with_no_known_columns():
+    db, conn = manager([["age", "id"], [20, 1]])
+    await db.read()
+    assert db.column("id") == "B"
+    db.sheet_id = "OTHER"
+    assert db.column("id") == "A"
 
 
 async def test_create_and_ensure_tab_policy_missing_and_header_repair_paths():
@@ -218,6 +247,18 @@ async def test_delete_sheet_fallback_clears_wide_quoted_tab(monkeypatch):
     await db.delete_sheet(confirm=True)
     assert conn.cleared == ["'Ada''s Data'!A2:AB"]
     assert db.sheet_id is None
+
+
+async def test_delete_sheet_fallback_clears_columns_the_schema_does_not_have(monkeypatch):
+    db, conn = manager([["notes", "id", "age"], ["x", 1, 20, "no header"]])
+    monkeypatch.setattr(db, "_drive", lambda: FakeDrive(fail_delete=True))
+    await db.delete_sheet(confirm=True)
+    assert conn.cleared == ["'t'!A2:D"]
+
+    db, conn = manager([[], [1, 2, 3, 4, 5]])
+    monkeypatch.setattr(db, "_drive", lambda: FakeDrive(fail_delete=True))
+    await db.delete_sheet(confirm=True)
+    assert conn.cleared == ["'t'!A2:E"]
 
 
 async def test_drive_client_is_built_off_loop_once_and_reused(monkeypatch):
@@ -375,6 +416,18 @@ async def test_watch_recovers_from_transient_poll_errors(monkeypatch):
         "removed": [],
     }
     await watcher.aclose()
+
+
+async def test_watch_stops_on_a_certificate_failure(monkeypatch):
+    db, _ = manager([["id", "age"], [1, 20]])
+    request = FailingThenOK(ssl.SSLCertVerificationError(1, "certificate verify failed"), fails=99)
+
+    async def read(filters=None):
+        return await sheet_manager_module.execute(request)
+
+    monkeypatch.setattr(db, "read", read)
+    with pytest.raises(GSABConnectionError, match="certificate"):
+        await asyncio.wait_for(db.watch(interval=0.001).__anext__(), 1)
 
 
 async def test_query_coerces_schema_columns_and_reuses_authorized_session(monkeypatch):

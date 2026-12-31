@@ -24,7 +24,22 @@ def test_latest_version_uses_fresh_cache_without_network(monkeypatch):
     calls = []
     monkeypatch.setattr(uc, "_fetch_latest", lambda: calls.append(1) or "0.0.0")
     assert uc.latest_version() == "9.9.9"
-    assert calls == []  # fresh cache → no network call
+    assert calls == []
+
+
+def test_an_offline_machine_tries_pypi_once_a_day(monkeypatch, tmp_path):
+    monkeypatch.delenv("GSAB_NO_UPDATE_CHECK", raising=False)
+    monkeypatch.setattr(uc, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(uc, "_CACHE", tmp_path / "update_check.json")
+    tries = []
+
+    def offline():
+        tries.append(1)
+        raise OSError("offline")
+
+    monkeypatch.setattr(uc, "_fetch_latest", offline)
+    assert [uc.latest_version() for _ in range(3)] == [None, None, None]
+    assert len(tries) == 1
 
 
 def test_latest_version_fetches_when_stale(monkeypatch):
@@ -44,7 +59,7 @@ def test_latest_version_swallows_fetch_error(monkeypatch):
         raise RuntimeError("offline")
 
     monkeypatch.setattr(uc, "_fetch_latest", boom)
-    assert uc.latest_version() is None  # error swallowed, never raises
+    assert uc.latest_version() is None
 
 
 def test_notify_prints_when_outdated(monkeypatch):

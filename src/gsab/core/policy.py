@@ -11,7 +11,6 @@ from typing import Any
 
 from ..exceptions.custom_exceptions import PolicyError, ValidationError
 
-# Share roles in increasing privilege; used to cap share() at ``max_share_role``.
 _ROLE_RANK = {"reader": 0, "commenter": 1, "writer": 2}
 _ROLE_ALIASES = {
     "viewer": "reader",
@@ -22,12 +21,13 @@ _ROLE_ALIASES = {
 }
 
 
-def _norm_role(role: str) -> str:
+def _norm_role(role: Any, name: str = "share role") -> str:
     """Normalize a share role (aliasing the Sheets UI term 'editor' -> 'writer')."""
-    normalized = _ROLE_ALIASES.get(role.lower(), role.lower())
+    lowered = role.lower() if isinstance(role, str) else None
+    normalized = _ROLE_ALIASES.get(lowered, lowered)
     if normalized not in _ROLE_RANK:
         raise ValidationError(
-            f"share role must be one of {', '.join(_ROLE_RANK)} "
+            f"{name} must be one of {', '.join(_ROLE_RANK)} "
             "('editor' is accepted as an alias for 'writer')."
         )
     return normalized
@@ -46,11 +46,11 @@ class AccessPolicy:
     on_activity: Callable[[dict[str, Any]], None] | None = None
 
     def __post_init__(self) -> None:
-        # Normalize + validate the role fields up front (aliases like 'editor' -> 'writer'),
-        # so every consumer — save/load, the MCP server, the TUI's role selectors — only ever
-        # sees the canonical reader/commenter/writer. A bad role fails loudly here.
-        self.default_share_role = _norm_role(self.default_share_role)
-        self.max_share_role = _norm_role(self.max_share_role)
+        for name in ("read_only", "allow_share", "confirm_destructive"):
+            if getattr(self, name) not in (True, False):
+                raise ValidationError(f"{name} must be true or false, not {getattr(self, name)!r}.")
+        self.default_share_role = _norm_role(self.default_share_role, "default_share_role")
+        self.max_share_role = _norm_role(self.max_share_role, "max_share_role")
         if _ROLE_RANK[self.default_share_role] > _ROLE_RANK[self.max_share_role]:
             raise ValidationError(
                 f"default_share_role '{self.default_share_role}' exceeds max_share_role "
@@ -64,8 +64,6 @@ class AccessPolicy:
             raise ValidationError(
                 "allowed_sheets must be None or a list of spreadsheet id strings."
             )
-
-    # --- checks (raise PolicyError when an action is blocked) ----------------
 
     def ensure_writable(self, op: str) -> None:
         """Raise ``PolicyError`` if the policy is read-only."""
@@ -106,13 +104,8 @@ class AccessPolicy:
             with contextlib.suppress(Exception):
                 self.on_activity(event)
 
-    # --- the shareable profile file form -------------------------------------
-
     def save(self, path: str) -> None:
         """Write the policy to a JSON profile (the ``on_activity`` hook is not stored)."""
-        # Build the dict field-by-field rather than via dataclasses.asdict(): asdict deep-
-        # copies every field first, and on_activity can be a bound method of a UI object
-        # (e.g. the TUI) that isn't deep-copyable. The stored fields are all JSON-native.
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "on_activity"}
         Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
@@ -120,5 +113,9 @@ class AccessPolicy:
     def load(cls, path: str) -> AccessPolicy:
         """Read a policy from a JSON profile, ignoring unknown / non-serializable keys."""
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValidationError(
+                f"{path} is not an AccessPolicy profile (expected a JSON object)."
+            )
         known = {f.name for f in fields(cls)} - {"on_activity"}
         return cls(**{k: v for k, v in raw.items() if k in known})

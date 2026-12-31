@@ -11,7 +11,20 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ..exceptions.custom_exceptions import ValidationError
+from google.auth.exceptions import RefreshError, TransportError
+from google.auth.transport.requests import AuthorizedSession
+from requests.exceptions import ChunkedEncodingError, Timeout
+from requests.exceptions import ConnectionError as ReqConnError
+
+from ..exceptions.custom_exceptions import APIError, AuthError, ValidationError
+from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
+from ..utils.errors import (
+    RETRYABLE_STATUSES,
+    error_for_status,
+    refresh_error,
+    retry_after_seconds,
+)
+from ._rows import validate_count
 from .schema import FieldType
 
 if TYPE_CHECKING:
@@ -27,8 +40,6 @@ def _looks_like_html(text: str) -> bool:
 
 def _html_error(text: str, status_code: int = 0):
     """Build the right GSAB error for an HTML sign-in/error page."""
-    from ..exceptions.custom_exceptions import APIError, AuthError
-
     low = text[:5000].lower()
     if status_code in (401, 403) or "accounts.google" in low or "sign in" in low or "login" in low:
         return AuthError(
@@ -151,18 +162,12 @@ class QueryBuilder:
         self._manager = manager
         self._fields = fields
         for field in fields:
-            manager.column(field)  # an unknown field fails here, not in run()
+            manager.column(field)
         self._native_dates = native_dates
         self._where: list[tuple[str, list[str]]] = []
         self._order: list[tuple[str, bool]] = []
         self._limit: int | None = None
         self._offset: int | None = None
-
-    @staticmethod
-    def _validate_count(value: Any, name: str) -> int:
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValidationError(f"{name} must be a non-negative integer.")
-        return value
 
     def _literal(self, field: str, value: Any) -> str:
         """Format one value matching GSAB's stored representation."""
@@ -222,12 +227,12 @@ class QueryBuilder:
 
     def limit(self, n: int) -> QueryBuilder:
         """Limit the result count (0 is allowed)."""
-        self._limit = self._validate_count(n, "limit")
+        self._limit = validate_count(n, "limit")
         return self
 
     def offset(self, n: int) -> QueryBuilder:
         """Skip this many result rows."""
-        self._offset = self._validate_count(n, "offset")
+        self._offset = validate_count(n, "offset")
         return self
 
     def to_sql(self) -> str:
@@ -248,7 +253,7 @@ class QueryBuilder:
 
     async def run(self) -> list[dict[str, Any]]:
         """Execute the built query through the manager's server-side query path."""
-        await self._manager._refresh_headers()  # letters come from the live header
+        await self._manager._refresh_headers()
         return await self._manager.query(self.to_sql())
 
 
@@ -266,8 +271,6 @@ def _response_retry_after(resp) -> float:
         value = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
     except AttributeError:
         return 0.0
-    from ..utils.errors import retry_after_seconds
-
     return retry_after_seconds(value)
 
 
@@ -283,14 +286,6 @@ async def run_gviz_query(
     session: Any = None,
 ) -> list[dict[str, Any]]:
     """Execute a gviz query against a spreadsheet tab and return row dicts."""
-    from google.auth.exceptions import RefreshError, TransportError
-    from google.auth.transport.requests import AuthorizedSession
-    from requests.exceptions import ChunkedEncodingError, Timeout
-    from requests.exceptions import ConnectionError as ReqConnError
-
-    from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
-    from ..utils.errors import RETRYABLE_STATUSES, error_for_status, refresh_error
-
     url = build_gviz_url(spreadsheet_id, sql, sheet=sheet)
     session = session or AuthorizedSession(credentials)
     transient = (ReqConnError, Timeout, ChunkedEncodingError, TransportError)
@@ -319,4 +314,4 @@ async def run_gviz_query(
         if _looks_like_html(resp.text):
             raise _html_error(resp.text, resp.status_code)
         return parse_gviz_response(resp.text)
-    return []  # unreachable, but keeps the control flow explicit
+    return []

@@ -21,7 +21,6 @@ class SheetConnection:
         interactive: bool = False,
     ):
         self.credentials = credentials
-        # `credentials_path` kept as a positional alias for service_account_file.
         self.service_account_file = service_account_file or credentials_path
         self.scopes = list(scopes) if scopes else list(DEFAULT_SCOPES)
         self.interactive = interactive

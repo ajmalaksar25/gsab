@@ -7,7 +7,7 @@ import http.client
 import json
 import logging
 import random
-import socket
+import ssl
 import threading
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -31,32 +31,18 @@ from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionErro
 
 logger = logging.getLogger(__name__)
 
-# Statuses worth retrying: rate limiting and transient server errors.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
-_NETWORK_ERRORS = [
-    ConnectionError,
-    TimeoutError,
-    socket.timeout,
+_RETRYABLE_NETWORK = (
+    OSError,
     TransportError,
     http.client.IncompleteRead,
-]
-try:
-    from httplib2 import ServerNotFoundError
+    httplib2.ServerNotFoundError,
+)
 
-    _NETWORK_ERRORS.append(ServerNotFoundError)
-except ImportError:  # pragma: no cover - httplib2 is normally present with googleapiclient
-    pass
+_LOCAL_FILE_ERRORS = (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError)
 
-# Transient transport failures worth retrying — a dropped connection or a timeout
-# while waiting for data, not a permanent error.
-_RETRYABLE_NETWORK = tuple(_NETWORK_ERRORS)
-
-# googleapiclient request objects share an httplib2.Http instance, which is not safe
-# to drive concurrently from worker threads. Real authorized requests get a per-call
-# AuthorizedHttp (the pattern recommended by google-api-python-client). Plain test doubles
-# have no shared transport to protect; the lock only covers a real unauthenticated
-# httplib2 transport.
+# httplib2.Http is not thread-safe, and requests built from one service share it.
 _EXECUTE_THREAD_LOCK = threading.Lock()
 
 
@@ -180,8 +166,6 @@ def to_gsab_error(error: HttpError) -> GSABError:
 async def _backoff(
     op: str, why: object, attempt: int, retries: int, base_delay: float, retry_after: float = 0.0
 ) -> None:
-    # Exponential backoff plus bounded random jitter avoids a thundering herd. A
-    # Retry-After header is a floor, never shortened by the exponential calculation.
     delay = max(base_delay * 2**attempt, retry_after) + random.uniform(0, base_delay)
     logger.warning(
         "Google API %s failed (%s); retry %d/%d in %.1fs", op, why, attempt + 1, retries, delay
@@ -245,6 +229,13 @@ async def execute(
             raise to_gsab_error(e) from e
         except RefreshError as e:
             raise refresh_error(e) from e
+        except ssl.SSLCertVerificationError as e:
+            raise GSABConnectionError(
+                f"Could not verify the server's TLS certificate during {op} ({e}). Check this "
+                "machine's clock, its CA certificates, and any proxy that inspects HTTPS."
+            ) from e
+        except _LOCAL_FILE_ERRORS:
+            raise
         except _RETRYABLE_NETWORK as e:
             if idempotent and attempt < retries:
                 await _backoff(op, type(e).__name__, attempt, retries, base_delay)
