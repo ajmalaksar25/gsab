@@ -21,7 +21,8 @@ to do: `.github/workflows/tests.yml`, `tests/test_conventions.py`, `tests/test_p
 - Prove correctness against independently computed expectations. Never bend a test to
   whatever the code returns.
 - Before a release, install the built package into a fresh environment and run the real flow
-  (e.g. `gsab auth login`). Three onboarding bugs in a row surfaced only this way.
+  (e.g. `gsab auth login`). Three onboarding bugs in a row surfaced only this way. Confirm the
+  bundled client actually *parses* through the login path, not just that the file exists.
 
 ## Release (SemVer)
 1. Bump `__version__` in `src/gsab/__init__.py`.
