@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import sys
@@ -6,6 +7,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
+
+from gsab import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,3 +83,10 @@ def test_dependency_and_ci_release_guardrails():
         assert 'extras: "dev,mcp,tui,pandas"' in workflow
     assert "GSAB_OAUTH_CLIENT: ${{ secrets.GSAB_OAUTH_CLIENT }}" in publish_yml
     assert "'${{ secrets.GSAB_OAUTH_CLIENT }}'" not in publish_yml
+
+
+def test_mcp_registry_entry_matches_the_release():
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    assert server["version"] == server["packages"][0]["version"] == __version__
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"<!-- mcp-name: {server['name']} -->" in readme
