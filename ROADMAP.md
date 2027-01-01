@@ -148,7 +148,7 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
 - **SQL joins / foreign-key constraints**, **row-level security**, **true realtime push** —
   not available from the Sheets API. We approximate where we can (joins in Python, polling)
   and say so.
-- **Very large / high-QPS workloads** — Sheets caps (~10M cells/sheet) and per-minute rate
+- **Very large / high-QPS workloads** — Sheets caps (20M cells or 100 MB per spreadsheet) and per-minute rate
   limits make GSAB a fit for small-to-medium apps and prototypes, not high-scale OLTP.
 
 ## Coming from Supabase?

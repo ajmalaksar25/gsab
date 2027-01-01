@@ -24,7 +24,7 @@ gsab auth login
 
 | Where your code runs | How it signs in |
 | --- | --- |
-| Your computer | Run `gsab auth login` once; tokens stay in your OS keychain ([Authentication](https://gsab.ajmalaksar.com/docs/authentication)) |
+| Your computer | Run `gsab auth login` once; tokens stay in your OS keychain, or in a private file if there is none ([Authentication](https://gsab.ajmalaksar.com/docs/authentication)) |
 | A server or CI | Set `GSAB_SERVICE_ACCOUNT` to a service account key file and share the sheet ([Servers](https://gsab.ajmalaksar.com/docs/servers)) |
 
 ## Quickstart
@@ -59,7 +59,7 @@ async def main():
 asyncio.run(main())
 ```
 
-What teammates see when they open that link in Google Sheets:
+Open the printed link to see the rows. Use the Share button in Google Sheets to let teammates edit them.
 
 | id | title | owner | status |
 | --- | --- | --- | --- |
@@ -74,17 +74,21 @@ Pick an existing sheet once in Google's file picker so GSAB can reach it:
 gsab open "https://docs.google.com/spreadsheets/d/..."
 ```
 
+Then put these lines in the quickstart's `main()`, in place of what is there, with your sheet's link:
+
 ```python
 db = await SheetManager.from_sheet(SheetConnection(), "https://docs.google.com/spreadsheets/d/...")
 rows = await db.read()
 ```
 
-Without a `Schema`, `from_sheet()` returns every cell as text (`"1"`, not `1`); pass a `Schema` and `sheet_id=link` to `SheetManager` when you want typed columns. A tab link opens that tab, and `gsab auth login --full` grants access to every sheet in your account ([Connecting](https://gsab.ajmalaksar.com/docs/connecting)).
+`from_sheet()` (Beta) opens the tab in the link and reads every value as text (`"1"`, not `1`), with `None` for empty cells. For typed columns, use `SheetManager(SheetConnection(), schema, sheet_id=link)` (Beta), where the tab has the same name as the schema.
+
+`gsab auth login --full` asks for all your spreadsheets and all your Google Drive files, so prefer `gsab open` when you only need some sheets ([Connecting](https://gsab.ajmalaksar.com/docs/connecting)).
 
 ## What you can do
 
 - **[Schemas](https://gsab.ajmalaksar.com/docs/schemas)**: Define typed columns, primary keys, and validation, or build from dataclasses and Pydantic (Beta).
-- **[CRUD](https://gsab.ajmalaksar.com/docs/crud)**: Insert, read, update, delete, and `upsert()` rows, with conflict checks and Python `join()` (Beta).
+- **[CRUD](https://gsab.ajmalaksar.com/docs/crud)**: Insert, read, update, delete, and `upsert()` rows, with `expect` conflict checks (Beta) and Python `join()` (Beta).
 - **[Querying](https://gsab.ajmalaksar.com/docs/querying)**: Filter rows locally, build safe queries with `select()` (Beta), or run server-side `query()`.
 - **[Encryption](https://gsab.ajmalaksar.com/docs/encryption)**: Encrypt sensitive fields with Fernet before writing, using keys compatible with `gsab-js`.
 - **[Realtime](https://gsab.ajmalaksar.com/docs/realtime)**: Poll a tab for live changes from code or Google Sheets with `watch()` (Experimental).
@@ -98,8 +102,9 @@ Run a local stdio MCP server for Claude Code, Codex, Cursor, Zed, and other MCP 
 
 ```bash
 pip install "gsab[mcp]"
-gsab mcp
 ```
+
+Then set your MCP client to launch `gsab mcp`.
 
 Install the bundled `gsab` and `gsab-fastapi` skills so coding agents know the real API ([CLI reference](https://gsab.ajmalaksar.com/docs/cli#skills-for-your-coding-agent)).
 
@@ -109,25 +114,30 @@ gsab skill install
 
 ## Test without Google
 
-`MemoryConnection` keeps sheets in memory so tests run with no Google account or network, using the same validation, filters, and type conversion (only `query()` and `select().run()` are unavailable). See [Testing your app](https://gsab.ajmalaksar.com/docs/crud#testing-your-app-python).
+`MemoryConnection` keeps sheets in memory so tests run with no Google account or network, using the same validation, filters, and type conversion. Server-side queries (`query()` and `select().run()`) are unavailable, and charts and sharing are only simulated. See [Testing your app](https://gsab.ajmalaksar.com/docs/crud#testing-your-app-python).
+
+Keep the quickstart's imports and `tasks` schema, and replace everything from `async def main()` on with this:
 
 ```python
-from gsab import MemoryConnection, SheetManager
+from gsab import MemoryConnection
 
-db = SheetManager(MemoryConnection(), tasks)
-await db.create_sheet("test")
-await db.insert({"id": 1, "title": "Export invoices", "owner": "Ada"})
-assert await db.count({"status": "open"}) == 1
+
+async def main():
+    db = SheetManager(MemoryConnection(), tasks)
+    await db.create_sheet("test")
+    await db.insert({"id": 1, "title": "Export invoices", "owner": "Ada"})
+    assert await db.count({"status": "open"}) == 1
+
+
+asyncio.run(main())
 ```
-
-This example uses the `tasks` schema from the quickstart above.
 
 ## When not to use it
 
-- Large data: Google caps a spreadsheet at 10 million cells. `read()` pulls the whole tab into Python before filtering.
+- Large data: Google Sheets holds up to 20 million cells or 100 MB per spreadsheet. `read()` pulls the whole tab into Python before filtering.
 - Two people changing the same rows: Adding rows at the same time is safe because each insert adds its own rows. Updates and deletes use row positions read earlier, so concurrent deletes or inserts above a row can shift them.
 - Transactions: Google Sheets has no transactions, row locking, or atomic conditional writes. Primary key and unique checks are read-check-write, so concurrent inserts of the same new key can race.
-- High request rates: Google's default quota is 60 reads and 60 writes a minute per user (300 of each per project).
+- High request rates: Google's default quota is 60 reads and 60 writes a minute per user, and 300 of each for a whole Google Cloud project.
 - Server-side joins: `query()` runs against one tab and cannot join tables. Use `join()` on two `read()` results in Python instead.
 
 If you need any of these, use SQLite for a single-server tool or PostgreSQL (such as Supabase or Neon) for multi-writer apps.
