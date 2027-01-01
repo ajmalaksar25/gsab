@@ -17,7 +17,7 @@ from ..auth import FULL_SCOPES
 from ..auth import login as _login
 from ..auth import logout as _logout
 from ..auth import status as _status
-from ..exceptions import AuthError, GSABError
+from ..exceptions import GSABError
 
 app = typer.Typer(
     name="gsab",
@@ -130,7 +130,7 @@ def auth_login(
     scopes = FULL_SCOPES if full else None
     try:
         _login(scopes, client_secrets=client_secrets, no_browser=no_browser)
-    except AuthError as e:
+    except GSABError as e:
         typer.secho(str(e), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None
     mode = "full (all sheets)" if full else "default (GSAB's own sheets)"

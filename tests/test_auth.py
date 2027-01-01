@@ -3,11 +3,16 @@ import os
 import stat
 
 import pytest
+from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, InvalidGrantError
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from typer.testing import CliRunner
 
 from gsab.auth import resolver
 from gsab.auth.authenticator import AuthenticationError, GoogleAuthenticator
 from gsab.auth.resolver import DEFAULT_SCOPES, FULL_SCOPES, resolve_credentials, status
+from gsab.cli import app
 from gsab.exceptions import AuthError, GSABError
+from gsab.exceptions import ConnectionError as GSABConnectionError
 
 
 class TokenCreds:
@@ -136,6 +141,32 @@ def test_login_with_the_bundled_client_leaves_a_fresh_copy_for_gsab_js(signed_in
     assert resolver._client_secrets() == str(bundled), "the copy must not hide a rotated client"
     login()
     assert json.loads(copy.read_text(encoding="utf-8")) == {"installed": {"client_id": "two"}}
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected", "message"),
+    [
+        (AccessDeniedError(), AuthError, "cancelled in the browser"),
+        (InvalidGrantError("expired code"), AuthError, "refused the sign-in.*expired code"),
+        (RequestsConnectionError("offline"), GSABConnectionError, "Could not reach Google"),
+    ],
+)
+def test_a_sign_in_that_fails_says_why_and_saves_nothing(
+    signed_in, monkeypatch, failure, expected, message
+):
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    def run_local_server(self, **kwargs):
+        raise failure
+
+    flow_type = type(InstalledAppFlow.from_client_config(None, None))
+    monkeypatch.setattr(flow_type, "run_local_server", run_local_server)
+    with pytest.raises(expected, match=message):
+        resolver.login()
+    assert not resolver.TOKEN_PATH.exists()
+    result = CliRunner().invoke(app, ["auth", "login"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
 
 
 @pytest.mark.parametrize("source", ["argument", "environment", "config dir"])

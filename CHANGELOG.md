@@ -5,6 +5,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+### Fixed
+
+- **`gsab auth login`** — pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
+
 ## [0.13.0] — 2026-12-31
 
 Reads and writes that take less time and memory, and fixes for lost networks, certificates and policy files.
