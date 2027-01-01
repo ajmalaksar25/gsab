@@ -73,6 +73,24 @@ Each Sheets API attempt counts, including retries. A batch counts once. An inser
 
 Other connections and processes can still use the same Google quota. Leave room for them. GSAB still retries rate limits with backoff.
 
+## Join rows in Python (Beta)
+
+```python
+from gsab import join
+
+rows = join(
+    await orders.read(),
+    await customers.read(),
+    on=("customer_id", "id"),
+    how="left",
+    suffix="_customer",
+)
+```
+
+`join()` makes no requests and leaves both lists unchanged. Use `on="id"` for a shared key. Keys must have the same Python type and value. For example, `"1"` and `1` differ. `None` and `""` never match. Missing key fields, lists and dictionaries raise `ValidationError`.
+
+The default inner join returns one row per match in left order, then right order. A left join also keeps unmatched rows, with `None` for right fields. An empty right list adds no fields. Both key names are kept when they differ. Other duplicate names require a suffix on the right, so an order's `id` stays `id` and the customer's becomes `id_customer`.
+
 ## Sheets consistency limits
 
 Parallel appends all land, and cell-targeted updates to different fields of the same row do not clobber each other. But Sheets has no transactions or row locking: `update()` and `delete()` use physical row positions captured during a read, so if another writer inserts rows above or runs a concurrent `delete()` first, the intended row's physical row index shifts. Serialize writers that mutate the same tab, or re-read and retry after structural edits.
@@ -81,7 +99,7 @@ Parallel appends all land, and cell-targeted updates to different fields of the 
 
 **Shipped (v0.13.0):** `$or` filters · in-memory connection for tests · auth + CLI · schemas, validation & encryption · async CRUD · upsert + enforced primary keys · type-correct server-side query · **reactive `watch()` (Experimental)** · public sharing (reader/commenter/writer) · **MCP server** (`gsab mcp`, with `--read-only` / `--policy`) · **access control (`AccessPolicy`)** · **access-control TUI** (`gsab tui`, Experimental) · pandas bridge + bulk insert · native in-sheet charts · LLM-friendly errors + retry/backoff · installable agent skills · scaffolding & CSV import · keychain storage · security CI (bandit + pip-audit).
 
-**Unreleased (Beta, API may change):** shared request budgets.
+**Unreleased (Beta, APIs may change):** shared request budgets and Python joins.
 
 **Coming next:** automatic batching · improved/pipe-friendly CLI · one-click hosted sign-in.
 

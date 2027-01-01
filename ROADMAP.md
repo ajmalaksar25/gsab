@@ -106,6 +106,8 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
   inline annotations for type checkers.
 - **Shared request budgets** *(Beta, unreleased)* — managers on one `SheetConnection` can
   share separate rolling limits for Sheets reads and writes. Automatic batching remains planned.
+- **Joins in Python** *(Beta, unreleased)* — `join()` combines two lists of rows with an
+  inner or left join. Sheets still has no server-side joins or foreign keys.
 
 ## Experimental (shipped early, flagged in docs)
 
@@ -134,8 +136,6 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
 
 ## Researching / later
 
-- **Relations / joins** — Sheets has no foreign keys or joins; a client-side join helper
-  across sheets is feasible (read + join in Python), not DB-enforced. *(Researching)*
 - **Optimistic concurrency** — a `version` column + read-check-write to detect conflicts
   (still racy without conditional writes). *(Researching)*
 - **A JavaScript client** (Convex-style parity for lightweight JS apps) — *in progress*: the

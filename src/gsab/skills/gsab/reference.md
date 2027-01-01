@@ -26,6 +26,14 @@ Async unless noted. Import from `gsab`.
 
 **Tests:** `MemoryConnection()` in place of `SheetConnection()` keeps sheets in memory (no account or network; call `create_sheet` first). Same validation, filters and types; `query()` / `select().run()` raise `ValidationError`.
 
+## Join rows (Beta, API may change)
+
+`join(left, right, *, on, how="inner", suffix="") -> list[dict]` is synchronous. Pass two `read()` results. It makes no requests and leaves both inputs unchanged.
+
+- Use `on="id"` for a shared field or `on=("customer_id", "id")` to keep both names. Keys match by Python type and value, so `"1"` differs from `1`. `None` and `""` never match. Missing key fields and unhashable keys such as lists or dictionaries raise `ValidationError`.
+- Each match gives one row, in left order then right order. `how="left"` also keeps unmatched left rows, filling right fields with `None`. An empty right list adds no fields.
+- Except for a shared key, duplicate fields raise `ValidationError`. Use `suffix="_customer"` to rename only the conflicts on the right. The new names must be free on both sides.
+
 ## SheetManager(connection, schema, encryption_key=None, *, policy=None, sheet_id=None)
 
 `policy` is an `AccessPolicy` (see below) enforced on every operation — read-only, sheet allowlist, share-role cap, destructive-confirm, and an activity feed. Defaults to a permissive policy. Pass `sheet_id` to attach to an existing spreadsheet in one line *(Beta)*. A manager is also an async context manager: `async with SheetManager(...) as db:` connects on entry and closes cached transport resources on exit (it never deletes sheet data).

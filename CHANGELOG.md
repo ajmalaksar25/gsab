@@ -7,6 +7,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ### Added
 - **Shared request budgets (Beta).** Set `reads_per_minute` or `writes_per_minute` on `SheetConnection` to queue Sheets API attempts across its managers. Both are off by default.
+- **`gsab.join()` (Beta).** Combine two `read()` results in Python with an inner or left join. Use `suffix` to keep fields with the same name.
 
 ## [0.13.0] — 2026-12-31
 
