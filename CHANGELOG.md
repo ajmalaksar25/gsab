@@ -5,6 +5,9 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+### Fixed
+- **A failing `default_factory` on an encrypted field no longer shows its error text**, which could contain the value.
+
 ## [0.14.2] — 2027-01-01
 
 Keeps encrypted fields out of queries and error messages.

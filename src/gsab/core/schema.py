@@ -103,9 +103,10 @@ class Field:
             try:
                 return self.default_factory()
             except Exception as e:
-                raise ValidationError(
-                    f"Could not build the default for field '{self.name}': {e}"
-                ) from e
+                message = f"Could not build the default for field '{self.name}'"
+                if self.encrypted:
+                    raise ValidationError(f"{message}.") from None
+                raise ValidationError(f"{message}: {e}") from e
         return copy.deepcopy(self.default)
 
     def _add_default_validations(self):

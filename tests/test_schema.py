@@ -1,3 +1,4 @@
+import traceback
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, datetime
@@ -279,3 +280,16 @@ def test_a_rule_that_raises_hides_only_encrypted_values():
     hidden = Field("pin", FieldType.STRING, validation_rules=[rule], encrypted=True)
     assert "s3cret" in Schema("t", [plain]).validate({"pin": "s3cret"})[0]
     assert Schema("t", [hidden]).validate({"pin": "s3cret"}) == ["digits only"]
+
+
+def test_a_default_factory_that_raises_hides_only_encrypted_values():
+    def shown(encrypted):
+        field = Field(
+            "pin", FieldType.STRING, default_factory=lambda: int("s3cret"), encrypted=encrypted
+        )
+        with pytest.raises(ValidationError, match="default for field 'pin'") as caught:
+            field.resolve_default()
+        return "".join(traceback.format_exception(caught.type, caught.value, caught.tb))
+
+    assert "invalid literal for int() with base 10: 's3cret'" in shown(False)
+    assert "invalid literal" not in shown(True)
