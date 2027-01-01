@@ -130,7 +130,7 @@ The default inner join returns one row per match in left order, then right order
 
 ## Sheets consistency limits
 
-Parallel appends all land, and cell-targeted updates to different fields of the same row do not clobber each other. But Sheets has no transactions or row locking: `update()` and `delete()` use physical row positions captured during a read, so if another writer inserts rows above or runs a concurrent `delete()` first, the intended row's physical row index shifts. Serialize writers that mutate the same tab, or re-read and retry after structural edits.
+Parallel appends all land: each adds its own rows, which copy the style of the row above. Cell-targeted updates to different fields of the same row do not clobber each other. But Sheets has no transactions or row locking: `update()` and `delete()` use physical row positions captured during a read, so if another writer inserts rows above or runs a concurrent `delete()` first, the intended row's physical row index shifts. Serialize writers that mutate the same tab, or re-read and retry after structural edits.
 
 ## Roadmap
 

@@ -20,7 +20,8 @@ class Values:
         rows = self.conn.col_a if range.endswith("!A:A") else self.conn.grid
         return Request({"values": rows})
 
-    def append(self, *, spreadsheetId, range, valueInputOption, body):
+    def append(self, *, spreadsheetId, range, valueInputOption, insertDataOption, body):
+        self.conn.insert_options.append(insertDataOption)
         self.conn.append_ranges.append(range)
         self.conn.appended.append(body["values"])
         return Request({})
@@ -86,6 +87,7 @@ class FakeConnection:
         self.metadata_kwargs = []
         self.appended = []
         self.append_ranges = []
+        self.insert_options = []
         self.updated = []
         self.cleared = []
         self.get_kwargs = []
