@@ -12,13 +12,14 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ### Changed
 - **Unknown filter fields now raise `ValidationError`** in `read()`, `count()`, `find_one()`, `watch()`, `to_dataframe()` and MCP reads, even inside `$or`. A typo could previously return an empty or incorrect result. The error lists the unknown and available fields.
+- **`chart()` refuses encrypted fields.** Google would have drawn the encrypted text.
 - **`chart(kind="PIE")` takes one `y` field.** More than one raises `ValidationError`; the extra ones were dropped without a word.
 
 ### Fixed
 - **Bar and combo charts work.** Google refused every `chart(kind="BAR")` and `chart(kind="COMBO")`. A combo chart draws its first `y` field as columns and the others as lines.
 - **`gsab auth login`.** Pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
 - MCP `create_sheet` rejects a `primary_key` missing from `columns` before creating a spreadsheet.
-- `query()` raises `ConnectionError` immediately on TLS certificate errors. Transient connection failures still retry.
+- `query()` raises `ConnectionError` immediately on TLS certificate errors. Transient connection failures still retry. Neither message contains the query any more.
 
 ## [0.13.0] — 2026-12-31
 

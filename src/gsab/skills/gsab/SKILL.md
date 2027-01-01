@@ -49,7 +49,7 @@ async def main():
     rows = await db.read({"price": {"$gte": 5}})       # operators: $eq $ne $gt $gte $lt $lte $in $nin $contains $regex
     rows = await db.read({"$or": [{"plan": "pro"}, {"price": {"$gte": 5}}]})  # any of them
 
-    hits = await db.query("SELECT A, D WHERE D = 'team' ORDER BY A DESC")  # server-side (gviz); columns by letter
+    hits = await db.query("SELECT A, C WHERE C = 'team' ORDER BY A DESC")  # server-side (gviz); columns by letter
     await db.update({"id": 1}, {"plan": "pro"}, expect={"plan": "team"})
     await db.delete({"plan": "free"})                  # returns rows deleted
 

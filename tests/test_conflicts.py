@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 import gsab
@@ -66,3 +68,27 @@ async def test_manual_edit_since_last_read_blocks_update():
     assert exc.value.conflicts == [{"id": 1, "age": 21}]
     assert conn.get_ranges == ["'t'", "'t'"]
     assert not conn.value_batches
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [("123", 123), (True, 1), ({"a": [True]}, {"a": [1]}), ("x", None)]
+)
+async def test_expect_tells_json_types_apart(before, after):
+    schema = Schema("t", [Field("id", FieldType.INTEGER), Field("data", FieldType.JSON)])
+    db = gsab.SheetManager(gsab.MemoryConnection(), schema)
+    await db.create_sheet("T")
+    await db.insert({"id": 1, "data": json.dumps(before)})
+    last = await db.find_one({"id": 1})
+    assert last["data"] == before
+    assert await db.update({"id": 1}, {"id": 1}, expect=last) == 1
+    await db.update({"id": 1}, {"data": json.dumps(after)})
+    with pytest.raises(gsab.ConflictError):
+        await db.delete({"id": 1}, expect=last)
+
+
+async def test_expect_reads_field_names_literally():
+    db, _ = manager([["$or"], ["secret"]], Schema("t", [Field("$or", FieldType.STRING)]))
+    assert await db.update_all({"$or": "secret"}) == 1
+    with pytest.raises(gsab.ConflictError) as exc:
+        db._check_expect([{"$or": "other"}], {"$or": "secret"}, ("$or",))
+    assert "secret" not in str(exc.value)

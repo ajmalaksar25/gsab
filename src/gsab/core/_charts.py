@@ -26,6 +26,8 @@ def validate_chart_args(
     for name in [x, *y_fields]:
         if name not in field_map:
             raise ValidationError(f"Unknown field '{name}'. Fields: {', '.join(field_map)}.")
+        if field_map[name].encrypted:
+            raise ValidationError(f"Google cannot chart encrypted field '{name}'.")
     return kind, y_fields
 
 

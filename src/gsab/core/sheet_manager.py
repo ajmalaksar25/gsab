@@ -34,6 +34,7 @@ from ._rows import (
     _quote_tab,
     build_record,
     cell_decoder,
+    comparable,
     encode_cell,
     filter_fields,
     grid_columns,
@@ -767,11 +768,14 @@ class SheetManager:
     def _check_expect(
         self, rows: Iterable[dict[str, Any]], expect: dict[str, Any], fields: tuple[str, ...]
     ) -> None:
-        expected = typed_filters(self.schema, {k: {"$eq": v} for k, v in expect.items()})
+        checks = []
+        for name, value in expect.items():
+            field = self.schema.get_field(name)
+            checks.append((name, field, comparable(self.schema, field, value)))
         conflicts = [
             {name: row.get(name) for name in fields}
             for row in rows
-            if not matches_filters(row, expected)
+            if any(comparable(self.schema, f, row.get(n)) != value for n, f, value in checks)
         ]
         if conflicts:
             raise ConflictError(conflicts)

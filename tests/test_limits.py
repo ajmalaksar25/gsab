@@ -111,7 +111,9 @@ async def test_cancel_sleeping_and_queued_readers_preserves_arrival_order(clock)
     tasks[2].cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     assert tasks[0].cancelled() and tasks[2].cancelled()
-    assert done == [(0, 0), (2, 60), (4, 120), (5, 180)]
+    assert done == [(0, 0), (2, 120), (4, 240), (5, 300)]
+    await read(6)
+    assert clock.now == 360
 
 
 def test_reuse_after_contention_in_another_loop_preserves_budget(clock):
@@ -124,6 +126,25 @@ def test_reuse_after_contention_in_another_loop_preserves_budget(clock):
     assert clock.now == 120
     asyncio.run(burst())
     assert clock.now == 300
+
+
+def test_threads_with_their_own_event_loops_share_one_queue(monkeypatch):
+    budget = SheetConnection(reads_per_minute=2)._reads
+    waits = []
+
+    async def sleep(delay):
+        waits.append(round(delay))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("gsab.core.connection.monotonic", lambda: 0.0)
+    asyncio.run(budget.acquire())
+    asyncio.run(budget.acquire())
+    budget._starts.extend([60, 60])
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(budget.acquire())
+    assert waits == [120]
+    assert list(budget._starts) == [0, 0, 60, 60]
 
 
 @pytest.mark.parametrize("operation", ["insert", "update"])

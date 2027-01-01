@@ -296,14 +296,15 @@ async def run_gviz_query(
             raise refresh_error(e) from e
         except SSLError as e:
             raise GSABConnectionError(
-                f"TLS error running query ({e}). Check the server certificate and trust settings."
+                "Could not verify Google's TLS certificate for this query. Check the system clock, "
+                "proxy and trusted certificates."
             ) from e
         except transient as e:
             if attempt < retries:
                 await asyncio.sleep(base_delay * 2**attempt + random.uniform(0, base_delay))
                 continue
             raise GSABConnectionError(
-                f"Network error running query ({e}). Check your connection and try again."
+                "Could not reach Google to run this query. Check your connection and try again."
             ) from e
         retry_after = _response_retry_after(resp)
         retryable_status = resp.status_code in RETRYABLE_STATUSES or _is_rate_limit_response(resp)

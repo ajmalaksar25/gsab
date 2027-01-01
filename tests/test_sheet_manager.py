@@ -3,6 +3,7 @@ import ssl
 import threading
 
 import pytest
+from cryptography.fernet import Fernet
 
 import gsab.core.sheet_manager as sheet_manager_module
 from gsab import AccessPolicy, Field, FieldType, Schema, SheetManager
@@ -483,3 +484,13 @@ async def test_created_sheet_ids_do_not_follow_manual_sheet_id_reassignment():
     db.sheet_id = "FOREIGN"
     with pytest.raises(PolicyError):
         await db.read()
+
+
+async def test_chart_refuses_encrypted_fields():
+    schema = Schema(
+        "t", [Field("id", FieldType.INTEGER), Field("pay", FieldType.FLOAT, encrypted=True)]
+    )
+    db = SheetManager(FakeConnection([["id", "pay"]]), schema, encryption_key=Fernet.generate_key())
+    db.sheet_id = "SID"
+    with pytest.raises(ValidationError, match="encrypted field 'pay'"):
+        await db.chart(x="id", y="pay")

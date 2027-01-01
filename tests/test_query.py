@@ -290,12 +290,13 @@ def test_encode_row_preserves_native_types_and_inert_formula_text():
 async def test_gviz_fails_immediately_on_certificate_errors(monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(query_module.asyncio, "sleep", sleep)
-    error = exceptions.SSLError("verification failed")
+    error = exceptions.SSLError("verification failed for /gviz/tq?tq=SELECT+A+secret")
     session = Mock()
     session.get.side_effect = error
     with pytest.raises(GSABConnectionError, match="certificate") as exc:
         await query_module.run_gviz_query(None, "S", "SELECT A", session=session)
     assert exc.value.__cause__ is error
+    assert "secret" not in str(exc.value)
     session.get.assert_called_once()
     sleep.assert_not_awaited()
 

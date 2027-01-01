@@ -11,31 +11,30 @@ from ..exceptions.custom_exceptions import ConnectionError, GSABError, Validatio
 
 
 class _MinuteBudget:
-    """Admit attempts in arrival order, keeping the last minute across event loops."""
+    """Give each attempt a start time in arrival order, across threads and event loops."""
 
     def __init__(self, limit: int, name: str):
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValidationError(f"{name} must be a positive integer.")
         self.limit = limit
-        self._attempts: deque[float] = deque()
-        self._loop = None
+        self._starts: deque[float] = deque()
+        self._guard = threading.Lock()
 
     async def acquire(self) -> None:
-        loop = asyncio.get_running_loop()
-        if loop is not self._loop:
-            self._loop = loop
-            self._lock = asyncio.Lock()
-
-        # Only the first waiter sleeps. Cancellation passes the lock on without a charge.
-        async with self._lock:
-            while True:
-                now = monotonic()
-                while self._attempts and self._attempts[0] + 60 <= now:
-                    self._attempts.popleft()
-                if len(self._attempts) < self.limit:
-                    self._attempts.append(now)
-                    return
-                await asyncio.sleep(self._attempts[0] + 60 - now)
+        with self._guard:
+            now = monotonic()
+            while self._starts and self._starts[0] + 60 <= now:
+                self._starts.popleft()
+            full = len(self._starts) >= self.limit
+            start = max(now, self._starts[-self.limit] + 60) if full else now
+            self._starts.append(start)
+        try:
+            while (wait := start - monotonic()) > 0:
+                await asyncio.sleep(wait)
+        except asyncio.CancelledError:
+            with self._guard:
+                self._starts.remove(start)
+            raise
 
 
 class SheetConnection:
