@@ -585,7 +585,7 @@ class SheetManager:
             )
         typed = key_value
         if key_value is not None:
-            typed = self.schema._convert_value(key_value, field.field_type)
+            typed = self.schema._convert_value(key_value, field)
         rows = await self.read({key: typed}, limit=1)
         return rows[0] if rows else None
 
@@ -896,7 +896,7 @@ class SheetManager:
             value = record.get(key)
             if value in (None, ""):
                 raise ValidationError(f"upsert requires a value for key field '{key}'.")
-            deduped[self.schema._convert_value(value, key_field.field_type)] = record
+            deduped[self.schema._convert_value(value, key_field)] = record
         return deduped
 
     def _plan_upserts(

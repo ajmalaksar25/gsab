@@ -118,6 +118,23 @@ async def test_duplicate_key_errors_hide_encrypted_values():
         assert "s3cret" not in str(exc.value) and "n3w" not in str(exc.value)
 
 
+@pytest.mark.parametrize("kind", [FieldType.INTEGER, FieldType.BOOLEAN, FieldType.DATE])
+async def test_wrong_type_errors_hide_encrypted_values(kind):
+    fields = [Field("id", FieldType.INTEGER), Field("pin", kind, required=False, encrypted=True)]
+    db = SheetManager(MemoryConnection(), Schema("t", fields), Fernet.generate_key())
+    await db.create_sheet("app")
+    await db.insert({"id": 1})
+    for ask in (
+        lambda: db.insert({"id": 2, "pin": "s3cret"}),
+        lambda: db.update({"id": 1}, {"pin": "s3cret"}),
+        lambda: db.get("s3cret", key="pin"),
+    ):
+        with pytest.raises(ValidationError, match="Invalid value for type") as exc:
+            await ask()
+        assert "s3cret" not in str(exc.value)
+        assert exc.value.__cause__ is None
+
+
 async def test_expect_checks_current_encrypted_values_without_printing_them():
     key = Fernet.generate_key().decode()
     db = SheetManager(MemoryConnection(), users_schema(), key)

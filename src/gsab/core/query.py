@@ -177,7 +177,7 @@ class QueryBuilder:
             and field_def.field_type in (FieldType.DATE, FieldType.DATETIME)
             and value is not None
         ):
-            converted = self._manager.schema._convert_value(value, field_def.field_type)
+            converted = self._manager.schema._convert_value(value, field_def)
             if self._native_dates:
                 return format_gviz_literal(converted)
             return format_gviz_literal(converted.isoformat())

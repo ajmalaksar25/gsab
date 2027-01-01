@@ -17,7 +17,7 @@ from ..exceptions.custom_exceptions import (
     NotFoundError,
     ValidationError,
 )
-from .schema import _CONVERTERS, Field, FieldType, Schema
+from .schema import _CONVERTERS, Field, FieldType, Schema, invalid_value
 
 
 def _col_letter(idx: int) -> str:
@@ -116,7 +116,7 @@ def _typed_operand(schema: Schema, field: Field, op: str, target: Any) -> Any:
     ):
         return target
     try:
-        return schema._convert_value(target, field.field_type)
+        return schema._convert_value(target, field)
     except ValidationError:
         return target
 
@@ -195,7 +195,7 @@ def encode_cell(schema: Schema, encryptor, field: Field, value: Any) -> Any:
         value = field.resolve_default()
     if value is None or value == "":
         return ""
-    value = schema._convert_value(value, field.field_type)
+    value = schema._convert_value(value, field)
     if field.field_type == FieldType.JSON:
         value = json.dumps(value, default=str)
     if isinstance(value, (date, datetime)):
@@ -233,7 +233,7 @@ def cell_decoder(encryptor, field: Field) -> Callable[[Any], Any]:
             return convert(value)
         except Exception:
             if is_boolean:
-                raise
+                raise ValidationError(invalid_value(field, value)) from None
             return str(value)
 
     return decode
@@ -485,7 +485,7 @@ def _unique_assignments(
         typed = write.values[field.name]
         if typed is None:
             typed = field.resolve_default()
-        typed = None if typed in (None, "") else schema._convert_value(typed, field.field_type)
+        typed = None if typed in (None, "") else schema._convert_value(typed, field)
         tokens = (("insert", index),) if write.insert else write.targets
         assignments.append((typed, tokens, write))
     return assignments
