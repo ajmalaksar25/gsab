@@ -68,7 +68,7 @@ Async unless noted. Import from `gsab`.
 - `await to_dataframe(filters=None)` / `await from_dataframe(df) -> int` (NaN/NaT/None become empty cells) — needs `gsab[pandas]`.
 - `await chart(*, x, y, kind="COLUMN", title="", anchor_col=None) -> int` — native in-sheet chart. `kind`: COLUMN, BAR, LINE, AREA, SCATTER, COMBO, STEPPED_AREA, PIE. `y` is a field or a list of fields; PIE takes one, COMBO draws the first as columns and the rest as lines.
 - `await rename_sheet(new_title) -> None`
-- `await share(*, role=None) -> str` — make the sheet public (anyone with the link), return its URL. `role` `"reader"`/`"commenter"`/`"writer"` (the Sheets UI term `"editor"` is an alias for `"writer"`); defaults to the policy's `default_share_role` ("reader") and is capped by its `max_share_role`. Works on the `drive.file` scope (GSAB owns sheets it creates); only for GSAB-created sheets.
+- `await share(*, role=None) -> str` — make the sheet public (anyone with the link), return its URL. `role` `"reader"`/`"commenter"`/`"writer"` (the Sheets UI term `"editor"` is an alias for `"writer"`); defaults to the policy's `default_share_role` ("reader") and is capped by its `max_share_role`. Works on the `drive.file` scope, for sheets GSAB created and for chosen ones (`gsab open`) that the signed-in account may share.
 - `await unshare() -> None` — revoke public access. `csv_url` (property) is the CSV-export URL and includes the exact tab's `gid` once the tab id is cached; `await get_csv_url()` *(Beta)* resolves that id first, so multi-tab sheets export the right tab. Public once shared.
 - `await delete_sheet(confirm=False) -> None`
 

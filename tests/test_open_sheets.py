@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 import webbrowser
 from threading import Thread
@@ -9,7 +10,15 @@ import pytest
 from requests_oauthlib import OAuth2Session
 from typer.testing import CliRunner
 
-from gsab import AccessPolicy, SheetConnection, SheetManager
+from gsab import (
+    AccessPolicy,
+    Field,
+    FieldType,
+    MemoryConnection,
+    Schema,
+    SheetConnection,
+    SheetManager,
+)
 from gsab.auth import FULL_SCOPES, open_sheets, resolver
 from gsab.cli import app
 from gsab.exceptions import AuthError, NotFoundError, PolicyError, ValidationError
@@ -86,7 +95,7 @@ class Sheets:
         return self
 
     def values(self):
-        return Values()
+        return Values(self.reachable)
 
     def get(self, *, spreadsheetId, **_):
         if spreadsheetId not in self.reachable:
@@ -96,7 +105,12 @@ class Sheets:
 
 
 class Values:
+    def __init__(self, reachable):
+        self.reachable = reachable
+
     def get(self, *, spreadsheetId, range, **_):
+        if spreadsheetId not in self.reachable:
+            return Refused()
         return Request({"values": [["name", range[:3]], ["Lin", "yes"]]})
 
 
@@ -126,6 +140,10 @@ def sheets(monkeypatch):
         (f"https://docs.google.com/spreadsheets/u/1/d/{ID}/edit?usp=sharing", (ID, None)),
         (f"https://drive.google.com/open?id={ID}&usp=drive_fs", (ID, None)),
         (f"docs.google.com/spreadsheets/d/{ID}/edit#gid=0", (ID, 0)),
+        (f"https://docs.google.com/a/example.com/spreadsheets/d/{ID}/edit", (ID, None)),
+        (f"https://docs.google.com/spreadsheets/d/{ID}/edit?gid=7#gid=0", (ID, 0)),
+        (f"https://drive.google.com/file/d/{ID}/view", (ID, None)),
+        ("https://docs.google.com/spreadsheets/d/memory-1/edit", ("memory-1", None)),
     ],
 )
 def test_links_people_copy_are_understood(value, expected):
@@ -138,6 +156,10 @@ def test_links_people_copy_are_understood(value, expected):
         "https://docs.google.com/spreadsheets/d/e/2PACX-1vQabcdefghijk/pubhtml",
         "https://docs.google.com/spreadsheets/u/0/",
         "https://example.com/",
+        f"https://example.com/spreadsheets/d/{ID}/edit",
+        f"https://example.com/?to=docs.google.com/spreadsheets/d/{ID}",
+        f"https://docs.google.com/document/d/{ID}/edit",
+        "https://[broken/spreadsheets",
     ],
 )
 def test_a_link_without_a_sheet_id_says_which_link_to_copy(value):
@@ -216,6 +238,44 @@ def test_a_service_account_is_told_whom_to_share_with(google, tmp_path, monkeypa
     assert google.asked == []
 
 
+def test_a_full_sign_in_made_while_choosing_is_kept(google):
+    visit = google.open
+    google.open = lambda url, **_: save_token(scopes=list(FULL_SCOPES)) or visit(url)
+    assert open_sheets(LINK) == [ID]
+    assert google.saved()["token"] == "old"
+
+
+def test_a_sign_in_with_another_client_made_while_choosing_is_kept(google):
+    visit = google.open
+    google.open = lambda url, **_: save_token() or visit(url)
+    with pytest.raises(AuthError, match="another Google client"):
+        open_sheets(LINK)
+    assert google.saved()["client_id"] == "mine"
+
+
+def test_only_the_offered_sheets_are_accepted(google):
+    google.answer = {"code": "one-time", "picked_file_ids": OTHER}
+    with pytest.raises(AuthError, match="different sheet"):
+        open_sheets(LINK)
+    assert google.saved() is None
+    assert open_sheets([ID, OTHER]) == [OTHER]
+    assert google.asked[1]["file_ids"] == f"{ID},{OTHER}"
+
+
+def test_the_sign_in_code_stays_out_of_the_log(google, caplog):
+    caplog.set_level("INFO")
+    open_sheets()
+    resolver.login()
+    assert "one-time" not in caplog.text
+
+
+def test_broken_client_secrets_are_explained(google, tmp_path):
+    for text in ("{}", "[]"):
+        (tmp_path / "bundled.json").write_text(text, encoding="utf-8")
+        with pytest.raises(AuthError, match="client secrets"):
+            open_sheets()
+
+
 @pytest.mark.parametrize("token", ["{broken", "[]"])
 def test_an_unreadable_token_is_replaced(google, token):
     resolver._write_private(resolver.TOKEN_PATH, token)
@@ -238,6 +298,27 @@ def test_the_command_fails_in_one_line(google):
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "cancelled in the browser" in result.output
+
+
+def test_a_sheet_the_account_cannot_open_names_another_way(google, sheets):
+    save_token(scopes=list(FULL_SCOPES))
+    result = CliRunner().invoke(app, ["open", LINK])
+    assert result.exit_code == 1
+    assert "owner to share it" in result.output and "gsab open" not in result.output
+
+
+async def test_sheet_info_takes_a_link(sheets):
+    sheets.reachable = {ID}
+    assert (await SheetConnection().sheet_info(LINK))["sheet_id"] == ID
+
+
+async def test_memory_sheets_have_a_title_and_a_working_link():
+    db = SheetManager(MemoryConnection(), Schema("users", [Field("id", FieldType.INTEGER)]))
+    await db.create_sheet("App")
+    await db.rename_sheet("App 2")
+    info = await db.connection.sheet_info(db.sheet_id)
+    assert info["title"] == "App 2"
+    assert (await SheetManager.from_sheet(db.connection, info["tabs"][0]["url"])).sheet_id
 
 
 @pytest.mark.parametrize("status", [403, 404])
@@ -325,10 +406,75 @@ class TestMCP:
         with pytest.raises(PolicyError):
             await state.open_sheet(LINK)
         assert google.asked == []
-        with pytest.raises(PolicyError):
+        with pytest.raises(AuthError, match="different sheet"):
             await state.open_sheet()
+        assert google.asked[0]["file_ids"] == OTHER
+        assert google.saved() is None
         with pytest.raises(PolicyError):
             await state.attach(LINK)
+        nothing = server.build_server(policy=AccessPolicy(allowed_sheets=[]))
+        with pytest.raises(PolicyError):
+            await nothing._gsab_state.open_sheet()
+        assert len(google.asked) == 1
+
+    async def test_everyone_waiting_hears_that_the_choice_was_cancelled(
+        self, server, google, sheets
+    ):
+        unhandled = []
+        asyncio.get_running_loop().set_exception_handler(lambda _, what: unhandled.append(what))
+        google.answer = {"error": "access_denied"}
+        state = server.build_server()._gsab_state
+        answers = await asyncio.gather(
+            state.open_sheet(), state.open_sheet(), return_exceptions=True
+        )
+        assert [type(answer) for answer in answers] == [AuthError, AuthError]
+        assert len(google.asked) == 1 and not state.picks
+        del answers
+        gc.collect()
+        await asyncio.sleep(0)
+        assert unhandled == []
+
+    async def test_an_open_window_is_not_forgotten(self, server, google, sheets, monkeypatch):
+        monkeypatch.setattr(server, "PICK_WAIT_SECONDS", 0.1)
+        google.answer = None
+        state = server.build_server()._gsab_state
+        assert "waiting" in await state.open_sheet(LINK)
+        sheets.reachable = {ID}
+        assert "sheets" in await state.open_sheet(LINK)
+        sheets.reachable = set()
+        assert "waiting" in await state.open_sheet(LINK)
+        assert len(google.asked) == 1
+
+    async def test_an_answer_nobody_collects_expires(self, server, google, sheets, monkeypatch):
+        monkeypatch.setattr(server, "PICK_WAIT_SECONDS", 0)
+        monkeypatch.setattr(server, "PICK_KEEP_SECONDS", 0)
+        state = server.build_server()._gsab_state
+        assert "waiting" in await state.open_sheet()
+        for _ in range(400):
+            if not state.picks:
+                return
+            await asyncio.sleep(0.05)
+        pytest.fail("the answer was kept")
+
+    async def test_sheets_in_use_get_the_new_sign_in(self, server, google, sheets):
+        sheets.reachable = {ID}
+        state = server.build_server()._gsab_state
+        manager = await state.attach(ID)
+        manager.connection.service = Sheets()
+        with pytest.raises(NotFoundError):
+            await state.attach(ID)
+        await state.open_sheet(LINK)
+        assert (await state.attach(ID)).schema.name == "A"
+
+    async def test_a_link_to_a_tab_in_use_keeps_its_primary_key(self, server, sheets):
+        sheets.reachable = {ID}
+        state = server.build_server()._gsab_state
+        known = await state.attach(ID)
+        known.schema = Schema("A", [Field("name", FieldType.STRING, primary_key=True)])
+        same = await state.attach(LINK.replace("gid=7", "gid=0"))
+        assert same.schema.get_field("name").primary_key
+        other = await state.attach(LINK)
+        assert not other.schema.get_field("name").primary_key
 
     async def test_a_tab_link_of_a_sheet_gsab_created_passes_the_allowlist(self, server, sheets):
         sheets.reachable = {ID}

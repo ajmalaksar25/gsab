@@ -150,12 +150,9 @@ def open_cmd(
     """Use sheets you already have: choose them in Google's file window."""
     from ..core.connection import SheetConnection
 
-    async def describe(ids: list[str]) -> list[dict]:
-        conn = SheetConnection()
-        return [await conn.sheet_info(sheet_id) for sheet_id in ids]
-
     try:
-        sheets = asyncio.run(describe(_open_sheets(link, no_browser=no_browser)))
+        ids = _open_sheets(link, no_browser=no_browser)
+        sheets = asyncio.run(SheetConnection()._opened_info(ids))
     except GSABError as e:
         typer.secho(str(e), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None

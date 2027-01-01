@@ -12,13 +12,22 @@ def parse_sheet_link(value: str) -> tuple[str, int | None]:
     value = value.strip()
     if "/" not in value:
         return value, None
-    found = re.search(r"(?:/d/|[?&]id=)([\w-]{10,})", value)
+    host, path, query, fragment = re.fullmatch(
+        r"(?:https?://)?([^/?#]*)([^?#]*)\??([^#]*)#?(.*)", value, re.DOTALL
+    ).groups()
+    found = None
+    if host == "docs.google.com":
+        found = re.search(r"/spreadsheets/(?:.+?/)?d/(?!e/)([\w-]+)", path)
+    elif host == "drive.google.com":
+        found = re.search(r"/file/(?:.+?/)?d/([\w-]+)", path) or re.search(
+            r"(?:^|&)id=([\w-]+)", query
+        )
     if not found:
         raise ValidationError(
             f"{value} is not a link to a Google Sheet. Open the sheet and copy the address "
             "from the browser: https://docs.google.com/spreadsheets/d/..."
         )
-    gid = re.search(r"[?#&]gid=(\d+)", value)
+    gid = re.search(r"(?:^|&)gid=(\d+)", f"{fragment}&{query}")
     return found[1], int(gid[1]) if gid else None
 
 

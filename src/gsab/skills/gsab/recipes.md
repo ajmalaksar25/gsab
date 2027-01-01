@@ -72,8 +72,8 @@ print(url, "·", db.csv_url)      # csv_url is publicly fetchable once shared
 await db.unshare()               # revoke
 ```
 
-Works on the default `drive.file` scope (GSAB owns the sheets it creates). Only sheets GSAB
-created, not a user's pre-existing ones.
+Works on the default `drive.file` scope, for sheets GSAB created and for sheets the user chose
+with `gsab open` and may share.
 
 ## Encrypted fields
 

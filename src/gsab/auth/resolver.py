@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import tempfile
 import webbrowser
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -35,6 +37,7 @@ ENV_CLIENT_SECRETS = "GSAB_CLIENT_SECRETS"
 CONFIG_DIR = Path(user_config_dir("gsab"))
 TOKEN_PATH = CONFIG_DIR / "token.json"
 PICKER_SECONDS = 600
+TOKEN_EXCHANGE_SECONDS = 60
 
 
 def _scopes(scopes: Sequence[str] | None) -> list:
@@ -124,7 +127,10 @@ def _save(creds: Credentials) -> None:
             return
         except Exception:
             pass
-    _write_private(TOKEN_PATH, data)
+    try:
+        _write_private(TOKEN_PATH, data)
+    except OSError as e:
+        raise AuthError(f"Could not save your sign-in: {e}. Check that you can write there.") from e
 
 
 def _read_token() -> str | None:
@@ -137,9 +143,10 @@ def _read_token() -> str | None:
                 return data
         except Exception:
             pass
-    if TOKEN_PATH.exists():
-        return TOKEN_PATH.read_text(encoding="utf-8")
-    return None
+    try:
+        return TOKEN_PATH.read_text(encoding="utf-8") if TOKEN_PATH.exists() else None
+    except OSError as e:
+        raise AuthError(f"Could not read your saved sign-in: {e}. Check the file's access.") from e
 
 
 def _scope_covers(granted: str, required: str) -> bool:
@@ -258,7 +265,10 @@ def _load_client_config(path: str) -> dict:
     """Read an OAuth client-secrets JSON file, tolerating a UTF-8 BOM."""
     try:
         with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
+            config = json.load(f)
+        if not isinstance(config, dict):
+            raise ValueError("it is not a JSON object")
+        return config
     except (OSError, ValueError) as e:
         raise AuthError(
             f"Could not read OAuth client secrets at {path}: {e}. "
@@ -286,9 +296,8 @@ def login(
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     config, bundled = _client_config(client_secrets)
-    flow = InstalledAppFlow.from_client_config(config, _scopes(scopes))
     creds = _run_in_browser(
-        flow,
+        _flow(InstalledAppFlow, config, _scopes(scopes)),
         open_browser=not no_browser,
         success_message="You can close this tab. Your terminal shows the result.",
     )
@@ -299,12 +308,12 @@ def login(
 
 
 def open_sheets(
-    link: str | None = None, *, no_browser: bool = False, quiet: bool = False
+    links: str | Sequence[str] | None = None, *, no_browser: bool = False, quiet: bool = False
 ) -> list[str]:
     """Let the user choose existing sheets in Google's file window; GSAB can then use them.
 
     Args:
-        link: Link or id of the one sheet to offer. Without it, the user picks from all of theirs.
+        links: The sheets to offer, as one link or id or several. Without it, all of theirs.
         no_browser: Print the address instead of opening a browser.
         quiet: Print nothing, for callers that own stdout.
 
@@ -314,9 +323,8 @@ def open_sheets(
     Raises:
         AuthError: If nothing was chosen, or this sign-in does not choose sheets this way.
     """
-    from google_auth_oauthlib.flow import InstalledAppFlow
-
-    sheet_id = parse_sheet_link(link)[0] if link else None
+    links = [links] if isinstance(links, str) else links or []
+    offered = [parse_sheet_link(link)[0] for link in links]
     service_account_path = _service_account_file()
     if service_account_path:
         email = _load_client_config(service_account_path).get("client_email", "its email address")
@@ -325,29 +333,23 @@ def open_sheets(
             "(the Share button), then use its link."
         )
     token = _cached_token_info()
-    if "https://www.googleapis.com/auth/drive" in _scope_set(token.get("scopes")):
-        if sheet_id:
-            return [sheet_id]
+    if _is_full(token):
+        if offered:
+            return offered
         raise AuthError(
             "You signed in with --full, so GSAB already reaches every sheet you can open. "
             "Use the sheet's link."
         )
-
-    class PickerFlow(InstalledAppFlow):
-        def fetch_token(self, **kwargs):
-            answer = parse_qs(urlsplit(kwargs["authorization_response"]).query)
-            self.picked = [one for one in answer.get("picked_file_ids", [""])[0].split(",") if one]
-            if "code" in answer and not self.picked:
-                raise AuthError("No sheet was chosen, so nothing changed. Run it again to choose.")
-            return super().fetch_token(**kwargs)
-
     if token.get("client_id") and token.get("client_secret"):
         config, bundled = _installed_client(token["client_id"], token["client_secret"]), False
     else:
         config, bundled = _client_config()
-    flow = PickerFlow.from_client_config(config, list(DEFAULT_SCOPES))
+    flow = _flow(_picker_flow(offered), config, list(DEFAULT_SCOPES))
     options = {"authorization_prompt_message": None} if quiet else {}
-    options |= {"file_ids": sheet_id} if sheet_id else {"allow_multiple": "true"}
+    if offered:
+        options["file_ids"] = ",".join(offered)
+    if len(offered) != 1:
+        options["allow_multiple"] = "true"
     creds = _run_in_browser(
         flow,
         open_browser=not no_browser,
@@ -358,10 +360,43 @@ def open_sheets(
         mimetypes="application/vnd.google-apps.spreadsheet",
         **options,
     )
-    _save(creds)
+    _save_picked(creds)
     if bundled:
         _share_client_with_gsab_js(config)
     return flow.picked
+
+
+def _picker_flow(offered: list[str]):
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    class PickerFlow(InstalledAppFlow):
+        def fetch_token(self, **kwargs):
+            answer = parse_qs(urlsplit(kwargs["authorization_response"]).query)
+            self.picked = [one for one in answer.get("picked_file_ids", [""])[0].split(",") if one]
+            if "code" in answer and not self.picked:
+                raise AuthError("No sheet was chosen, so nothing changed. Run it again to choose.")
+            if offered and not set(self.picked) <= set(offered):
+                raise AuthError("A different sheet was chosen. Nothing was saved. Run it again.")
+            return super().fetch_token(**kwargs)
+
+    return PickerFlow
+
+
+def _save_picked(creds: Credentials) -> None:
+    """Save the sign-in, unless a better or a different one was made while the window was open."""
+    now = _cached_token_info()
+    if _is_full(now):
+        return
+    if now.get("client_id", creds.client_id) != creds.client_id:
+        raise AuthError(
+            "You signed in with another Google client while the window was open. "
+            "Run it again to choose the sheet with that one."
+        )
+    _save(creds)
+
+
+def _is_full(token: dict) -> bool:
+    return "https://www.googleapis.com/auth/drive" in _scope_set(token.get("scopes"))
 
 
 def _cached_token_info() -> dict:
@@ -397,10 +432,23 @@ def _client_config(explicit: str | None = None) -> tuple[dict, bool]:
     return _load_client_config(secrets), secrets == _bundled_client_secret()
 
 
+def _flow(kind, config: dict, scopes: list[str]):
+    try:
+        return kind.from_client_config(config, scopes)
+    except ValueError as e:
+        raise AuthError(
+            f"The OAuth client secrets are not usable: {e} "
+            "Download the JSON of a Desktop OAuth client again."
+        ) from e
+
+
 def _run_in_browser(flow, **options) -> Credentials:
     from google_auth_oauthlib.flow import WSGITimeoutError
     from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 
+    # Its INFO log holds the address Google returns to, with the sign-in code in it.
+    logging.getLogger("google_auth_oauthlib.flow").setLevel(logging.WARNING)
+    flow.fetch_token = partial(flow.fetch_token, timeout=TOKEN_EXCHANGE_SECONDS)
     try:
         return flow.run_local_server(port=0, **options)
     except webbrowser.Error as e:
@@ -409,7 +457,10 @@ def _run_in_browser(flow, **options) -> Credentials:
             "and open the printed address on this computer."
         ) from e
     except WSGITimeoutError as e:
-        raise AuthError("Nobody answered in the browser in time. Nothing was saved.") from e
+        raise AuthError(
+            "Nobody answered in the browser in time. Nothing was saved. If no window opened, "
+            "run it in a terminal with --no-browser."
+        ) from e
     except AccessDeniedError as e:
         raise AuthError("Sign-in was cancelled in the browser. Nothing was saved.") from e
     except OAuth2Error as e:

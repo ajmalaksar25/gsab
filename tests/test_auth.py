@@ -117,6 +117,8 @@ def signed_in(tmp_path, monkeypatch):
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     class Flow:
+        fetch_token = staticmethod(lambda **_: None)
+
         def run_local_server(self, **kwargs):
             return TokenCreds(DEFAULT_SCOPES)
 

@@ -1,6 +1,7 @@
 """GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
 import asyncio
+from collections.abc import Sequence
 from concurrent.futures import Future
 from copy import copy
 from dataclasses import replace
@@ -19,19 +20,21 @@ from ..exceptions.custom_exceptions import (
     AuthError,
     NotFoundError,
     PermissionDeniedError,
+    PolicyError,
     ValidationError,
 )
 from ..utils.errors import execute
 from ..utils.links import parse_sheet_link, sheet_url
 
 PICK_WAIT_SECONDS = 45
+PICK_KEEP_SECONDS = 300
 
 
 class _ServerState:
     def __init__(self, policy: AccessPolicy):
         self.policy = policy
         self.managers: dict[str, SheetManager] = {}
-        self.picks: dict[str | None, Future[list[str]]] = {}
+        self.picks: dict[str | None, asyncio.Future[list[str]]] = {}
 
     async def attach(self, sheet_id: str) -> SheetManager:
         """Bind a SheetManager to a sheet; its text columns follow the live header."""
@@ -43,6 +46,9 @@ class _ServerState:
         manager = self.managers.get(key)
         if manager is None:
             manager = await self._bind(sheet_id, gid)
+            for known in self.managers.values():
+                if (known.sheet_id, known.schema.name) == (sheet_id, manager.schema.name):
+                    manager = known
             if created:
                 manager._created_ids.add(sheet_id)
         await manager._refresh_headers()
@@ -75,12 +81,16 @@ class _ServerState:
         if sheet_id:
             if not self.created(sheet_id):
                 self.policy.ensure_sheet_allowed(sheet_id)
+            conn = SheetConnection()
             try:
-                sheets = [await SheetConnection().sheet_info(sheet_id)]
-                self.picks.pop(sheet_id, None)
-                return {"sheets": sheets}
+                sheets = [await conn.sheet_info(sheet_id)]
             except (AuthError, NotFoundError, PermissionDeniedError):
                 pass
+            else:
+                self._use(conn)
+                return {"sheets": sheets}
+        elif self.policy.allowed_sheets == []:
+            raise PolicyError("This AccessPolicy allows no sheets (allowed_sheets is empty).")
         ids = await self.pick(sheet_id)
         if ids is None:
             return {
@@ -88,21 +98,40 @@ class _ServerState:
                 "the sheet there, then call open_sheet again with the same link. If no window "
                 f"opened, ask them to run `gsab open {sheet_id or ''}` in a terminal."
             }
-        for one in ids:
-            self.policy.ensure_sheet_allowed(one)
         conn = SheetConnection()
-        return {"sheets": [await conn.sheet_info(one) for one in ids]}
+        sheets = await conn._opened_info(ids)
+        self._use(conn)
+        return {"sheets": sheets}
+
+    def _use(self, conn: SheetConnection) -> None:
+        """Give sheets that are already in use the newest sign-in."""
+        for manager in self.managers.values():
+            manager.connection = conn
+            manager._drive_service = None
 
     async def pick(self, sheet_id: str | None) -> list[str] | None:
         picked = self.picks.get(sheet_id)
         if picked is None:
-            picked = self.picks[sheet_id] = Future()
-            Thread(target=_choose, args=(picked, sheet_id), daemon=True).start()
-        await asyncio.wait([asyncio.wrap_future(picked)], timeout=PICK_WAIT_SECONDS)
+            choice: Future[list[str]] = Future()
+            picked = self.picks[sheet_id] = asyncio.wrap_future(choice)
+            picked.add_done_callback(lambda done: self._keep(sheet_id, done))
+            offered = sheet_id or self.policy.allowed_sheets
+            Thread(target=_choose, args=(choice, offered), daemon=True).start()
+        await asyncio.wait([picked], timeout=PICK_WAIT_SECONDS)
         if not picked.done():
             return None
-        self.picks.pop(sheet_id, None)
+        self._forget(sheet_id, picked)
         return picked.result()
+
+    def _keep(self, sheet_id: str | None, done: "asyncio.Future[list[str]]") -> None:
+        """Hold an answer for a while, in case the agent had stopped waiting for it."""
+        if not done.cancelled():
+            done.exception()
+        done.get_loop().call_later(PICK_KEEP_SECONDS, self._forget, sheet_id, done)
+
+    def _forget(self, sheet_id: str | None, done: "asyncio.Future[list[str]]") -> None:
+        if self.picks.get(sheet_id) is done:
+            del self.picks[sheet_id]
 
     async def _bind(self, sheet_id: str, gid: int | None) -> SheetManager:
         conn = SheetConnection()
@@ -118,11 +147,11 @@ class _ServerState:
         return SheetManager(conn, Schema(tab, []), policy=self.policy, sheet_id=sheet_id)
 
 
-def _choose(picked: "Future[list[str]]", sheet_id: str | None) -> None:
+def _choose(choice: "Future[list[str]]", offered: str | Sequence[str] | None) -> None:
     try:
-        picked.set_result(open_sheets(sheet_id, quiet=True))
+        choice.set_result(open_sheets(offered, quiet=True))
     except Exception as e:
-        picked.set_exception(e)
+        choice.set_exception(e)
 
 
 def _stringify_row(row: dict[str, Any]) -> dict[str, str]:
