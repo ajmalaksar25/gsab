@@ -25,10 +25,14 @@ to do: `.github/workflows/tests.yml`, `tests/test_conventions.py`, `tests/test_p
   bundled client actually *parses* through the login path, not just that the file exists.
 
 ## Release (SemVer)
-1. Bump `__version__` in `src/gsab/__init__.py`.
-2. Keep these in sync: the README roadmap, the site `/#roadmap`, and the docs/`llms` files
+1. Bump `__version__` in `src/gsab/__init__.py` and add a matching `## [X.Y.Z] — YYYY-MM-DD`
+   entry to `CHANGELOG.md`. The GitHub release takes its notes from it.
+2. Read the README as a newcomer: does it name what this release adds or changes, and does it
+   still look right on GitHub and PyPI, light and dark, on a phone? PyPI shows a new README only
+   after a release. Do the same for gsab-js and npm when you release that.
+3. Keep these in sync: the site `/#roadmap`, and the docs/`llms` files
    (in gsab-frontend — run `npm run docs` there after editing `content/docs/*.md`).
-3. `git tag vX.Y.Z && git push origin vX.Y.Z`. `publish.yml` publishes to PyPI from the tag.
+4. `git tag vX.Y.Z && git push origin vX.Y.Z`. `publish.yml` publishes to PyPI from the tag.
    No token, no manual upload.
 
 ## Roadmap & docs

@@ -1,5 +1,6 @@
 """Project rules that a tool can check. Each failure says what to do."""
 
+import asyncio
 import importlib
 import inspect
 import os
@@ -73,6 +74,37 @@ def test_changelog_has_an_entry_for_the_version():
         f"Add a '## [{gsab.__version__}] — <date>' entry to CHANGELOG.md; "
         "the GitHub release takes its notes from it."
     )
+
+
+def test_readme_programs_run(monkeypatch, capsys):
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```python\n(.*?)```", readme, re.S)
+    quickstart, offline = (code for code in blocks if "asyncio.run(" in code)
+    opened = []
+
+    class Connection(gsab.MemoryConnection):
+        def __init__(self):
+            super().__init__()
+            opened.append(self)
+
+    monkeypatch.setattr(gsab, "SheetConnection", Connection)
+    names = {}
+    exec(compile(quickstart, "README.md", "exec"), names)
+    shown, link = capsys.readouterr().out.splitlines()
+    assert shown == "[{'id': 1, 'title': 'Export invoices', 'owner': 'Ada', 'status': 'open'}]"
+    sheet = gsab.SheetManager(opened[0], names["tasks"], sheet_id=link)
+    rows = [" | ".join(map(str, row.values())) for row in asyncio.run(sheet.read())]
+    missing = [row for row in rows if f"| {row} |" not in readme]
+    assert rows and not missing, f"The README's table doesn't show what the sheet holds: {rows}"
+
+    exec(compile(offline, "README.md", "exec"), names)
+
+
+def test_readme_links_are_absolute():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"\]\(([^)\s]+)\)|(?:src|srcset|href)=\"([^\"]+)\"", readme)
+    relative = [link for pair in links for link in pair if link and not link.startswith("https://")]
+    assert not relative, f"PyPI can't open these README links; use full https:// URLs: {relative}"
 
 
 @pytest.mark.skipif(os.getenv("GITHUB_REF_TYPE") != "tag", reason="only a tag push can publish")
