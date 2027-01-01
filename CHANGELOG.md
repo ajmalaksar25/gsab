@@ -5,6 +5,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+### Fixed
+- **A failing default or an unstorable JSON value on an encrypted field no longer shows the original error**, which could contain the value.
+- **A JSON field given a value that JSON cannot hold** raises `ValidationError` with the field name instead of a bare `TypeError` or `ValueError`.
+
 ## [0.14.2] — 2027-01-01
 
 Keeps encrypted fields out of queries and error messages.
