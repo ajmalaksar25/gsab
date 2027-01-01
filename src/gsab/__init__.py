@@ -12,6 +12,7 @@ from .core.sheet_manager import SheetManager
 from .exceptions import (
     APIError,
     AuthError,
+    ConflictError,
     ConnectionError,
     DuplicateKeyError,
     EncryptionError,
@@ -45,6 +46,7 @@ __all__ = [
     "QuotaExceededError",
     "ValidationError",
     "DuplicateKeyError",
+    "ConflictError",
     "EncryptionError",
     "APIError",
     "PolicyError",

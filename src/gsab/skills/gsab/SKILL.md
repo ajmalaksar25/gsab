@@ -50,7 +50,7 @@ async def main():
     rows = await db.read({"$or": [{"plan": "pro"}, {"price": {"$gte": 5}}]})  # any of them
 
     hits = await db.query("SELECT A, D WHERE D = 'team' ORDER BY A DESC")  # server-side (gviz); columns by letter
-    await db.update({"id": 1}, {"plan": "team"})       # returns rows changed
+    await db.update({"id": 1}, {"plan": "pro"}, expect={"plan": "team"})
     await db.delete({"plan": "free"})                  # returns rows deleted
 
     await db.chart(x="name", y="price", kind="COLUMN", title="Price by user")  # native in-sheet chart
@@ -63,6 +63,8 @@ asyncio.run(main())
 - Every data method is `async` — `await` it (run inside `asyncio.run(...)`).
 - One `SheetManager` binds one `SheetConnection` + one `Schema` (one tab). `create_sheet(title)` makes a new spreadsheet; set `db.sheet_id` to use an existing one.
 - A `primary_key=True` (or `unique=True`) field is enforced: a duplicate `insert` raises `DuplicateKeyError`. Use `upsert(data)` / `bulk_upsert(records)` for idempotent insert-or-update keyed on the PK (read-check-write; concurrent inserts of the same new key can still race).
+- Unknown filter fields raise `ValidationError`, even inside `$or`. Check the listed field names. For MCP `create_sheet`, choose a `primary_key` from `columns` or omit it.
+- Pass the values you last read as `expect` to `update` or `delete` (also over MCP). If any matching row differs, `ConflictError` stops the whole write. Re-read before retrying. Sheets has no conditional write, so an edit after the check can still be missed.
 - Columns are matched by header name on every read and write, so people can reorder or add columns in the sheet.
 - Numbers/bools are stored in their real type, so server-side `query()` numeric filters work; strings stay inert text.
 - Field types: `STRING, INTEGER, FLOAT, BOOLEAN, DATE, DATETIME, JSON, ENCRYPTED`. Mark a field `encrypted=True` and pass `encryption_key=` to seal it.

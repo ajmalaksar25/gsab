@@ -1,10 +1,4 @@
-# Contributing to GSheetsDB
-
-First off, thank you for considering contributing to GSheetsDB! It's people like you that make GSheetsDB such a great tool.
-
-## Code of Conduct
-
-This project and everyone participating in it is governed by our Code of Conduct. By participating, you are expected to uphold this code.
+# Contributing to GSAB
 
 ## How Can I Contribute?
 
@@ -70,4 +64,4 @@ python tests/hosts.py "$(command -v gsab)" mcp   # start the MCP server the way 
 * `good first issue`: Good for newcomers
 * `help wanted`: Extra attention is needed
 
-Thank you for contributing to GSheetsDB! 
+Thank you for contributing to GSAB!

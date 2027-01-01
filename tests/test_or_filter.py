@@ -33,7 +33,6 @@ FILTERS = [
     ({"$or": [{"id": "4"}, {"active": "false", "id": {"$in": ["2", "3"]}}]}, [2, 4]),
     ({"$or": [{"day": date(2026, 1, 10)}, {"day": {"$gte": "2026-04-01"}}]}, [1, 5]),
     ({"$or": [{"status": 'o\'pen "x" \\'}, {"status": {"$contains": "on"}}]}, [3]),
-    ({"$or": [{"nope": 1}, {"id": 1}]}, [1]),
 ]
 
 BAD = [
@@ -84,17 +83,38 @@ async def test_read_count_and_find_one(filters, ids):
     assert (found["id"] if found else None) == (ids[0] if ids else None)
 
 
-WRITE_FILTERS = [case for case in FILTERS if "nope" not in str(case[0])]
+@pytest.mark.parametrize("method", ["read", "count", "find_one", "watch", "to_dataframe"])
+@pytest.mark.parametrize("filters", [{"typo": None}, {"$or": [{"id": 1}, {"$or": [{"typo": 2}]}]}])
+async def test_unknown_filter_fails_before_connecting(method, filters):
+    if method == "to_dataframe":
+        pytest.importorskip("pandas")
+    db, conn = database()
+    conn.connected = False
+    with pytest.raises(
+        ValidationError, match="Unknown field.*typo.*Fields: id, status, age, active, day"
+    ):
+        if method == "watch":
+            await anext(db.watch(filters=filters))
+        else:
+            await getattr(db, method)(filters)
+    assert conn.connect_calls == 0 and conn.get_ranges == []
 
 
-@pytest.mark.parametrize("filters,ids", WRITE_FILTERS)
+async def test_zero_limit_still_validates_filters():
+    db, conn = database()
+    with pytest.raises(ValidationError, match="Unknown field.*typo"):
+        await db.read({"typo": 1}, limit=0)
+    assert conn.get_ranges == []
+
+
+@pytest.mark.parametrize("filters,ids", FILTERS)
 async def test_delete_removes_exactly_the_matching_rows(filters, ids):
     db, conn = database()
     assert await db.delete(filters) == len(ids)
     assert deleted_rows(conn) == ids
 
 
-@pytest.mark.parametrize("filters,ids", WRITE_FILTERS)
+@pytest.mark.parametrize("filters,ids", FILTERS)
 async def test_update_writes_exactly_the_matching_rows(filters, ids):
     db, conn = database()
     assert await db.update(filters, {"status": "x"}) == len(ids)

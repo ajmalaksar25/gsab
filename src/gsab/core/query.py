@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import AuthorizedSession
-from requests.exceptions import ChunkedEncodingError, Timeout
+from requests.exceptions import ChunkedEncodingError, SSLError, Timeout
 from requests.exceptions import ConnectionError as ReqConnError
 
 from ..exceptions.custom_exceptions import APIError, AuthError, ValidationError
@@ -294,6 +294,10 @@ async def run_gviz_query(
             resp = await asyncio.to_thread(session.get, url, timeout=timeout)
         except RefreshError as e:
             raise refresh_error(e) from e
+        except SSLError as e:
+            raise GSABConnectionError(
+                f"TLS error running query ({e}). Check the server certificate and trust settings."
+            ) from e
         except transient as e:
             if attempt < retries:
                 await asyncio.sleep(base_delay * 2**attempt + random.uniform(0, base_delay))

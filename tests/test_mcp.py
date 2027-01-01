@@ -4,6 +4,8 @@ from gsab import AccessPolicy, Field, FieldType, Schema
 from gsab.exceptions import PolicyError
 from tests.conftest import FakeConnection, GvizResponse, GvizSession, Request
 
+ToolError = pytest.importorskip("mcp.server.fastmcp.exceptions").ToolError
+
 
 class FakeMCPManager:
     def __init__(self):
@@ -23,11 +25,11 @@ class FakeMCPManager:
     async def _refresh_headers(self):
         return None
 
-    async def delete(self, filters, *, confirm=False):
+    async def delete(self, filters, *, confirm=False, expect=None):
         self.delete_calls.append((filters, confirm))
         return 1
 
-    async def update(self, filters, changes):
+    async def update(self, filters, changes, *, expect=None):
         self.update_calls.append((filters, changes))
         return 1
 
@@ -40,7 +42,6 @@ class FakeMCPManager:
 
 
 def server_module():
-    pytest.importorskip("mcp")
     from gsab.mcp import server
 
     return server
@@ -224,3 +225,43 @@ async def test_query_returns_numbers_and_dates_in_text_columns_as_read_does(monk
     conn.authorized_session = lambda: GvizSession([GvizResponse(200, payload)])
     rows = await tool(built, "read", "query")("S", "SELECT *")
     assert rows == [{"age": "30", "due": "2026-01-15"}]
+
+
+async def test_create_sheet_rejects_a_missing_primary_key_before_creation(monkeypatch):
+    built, conn = attached(monkeypatch, [])
+
+    with pytest.raises(ToolError, match="primary_key.*typo.*id, age"):
+        await built.call_tool(
+            "create_sheet", {"title": "T", "columns": ["id", "age"], "primary_key": "typo"}
+        )
+    assert conn.created_bodies == [] and not built._gsab_state.managers
+    await built.call_tool(
+        "create_sheet", {"title": "T", "columns": ["id", "age"], "primary_key": "id"}
+    )
+    schema = built._gsab_state.managers["CREATED"].schema
+    assert schema.primary_key == "id"
+    assert schema.get_field("id").required and not schema.get_field("age").required
+
+
+async def test_mcp_reports_unknown_filter_and_available_fields(monkeypatch):
+    built, conn = attached(monkeypatch, [["id", "age"], ["1", "30"]])
+
+    with pytest.raises(ToolError, match="Unknown field.*typo.*Fields: id, age"):
+        await built.call_tool(
+            "read", {"sheet_id": "S", "filters": {"$or": [{"id": 1}, {"typo": 1}]}}
+        )
+    assert conn.get_ranges == ["'t'!1:1"]
+
+
+@pytest.mark.parametrize("name", ["update", "delete"])
+async def test_mcp_writes_check_expect(monkeypatch, name):
+    built, conn = attached(monkeypatch, [["id", "age"], ["1", "30"]])
+
+    args = {"sheet_id": "S", "filters": {"id": 1}, "expect": {"age": 29}}
+    if name == "update":
+        args["changes"] = {"age": 31}
+    with pytest.raises(ToolError, match="re-read|Re-read"):
+        await built.call_tool(name, args)
+    assert not conn.value_batches and not conn.batched
+    await built.call_tool(name, {**args, "expect": {"age": 30}})
+    assert conn.value_batches if name == "update" else conn.batched

@@ -3,6 +3,7 @@
 from .custom_exceptions import (
     APIError,
     AuthError,
+    ConflictError,
     ConnectionError,
     DuplicateKeyError,
     EncryptionError,
@@ -25,6 +26,7 @@ __all__ = [
     "QuotaExceededError",
     "ValidationError",
     "DuplicateKeyError",
+    "ConflictError",
     "EncryptionError",
     "APIError",
     "PolicyError",

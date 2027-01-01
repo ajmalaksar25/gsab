@@ -8,6 +8,8 @@ a Google account; GSAB gives it a database-like API.
 This file is the source of truth for what's shipped, what's coming, and how stable each
 piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
 
+The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/package/gsab-js). Hosted sign-in is planned.
+
 ## Stability levels
 
 | Level | Meaning |
@@ -26,6 +28,13 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
   (Beta/Experimental), with a note that the API may change and whether it's rolling out
   gradually. We never ship a capability silently.
 - Each release keeps README ↔ site `/#roadmap` ↔ docs/`llms` in sync (see `AGENTS.md`).
+
+## Available in source — unreleased
+
+- **Optimistic concurrency** — `update()` and `delete()` accept `expect` in Python and over MCP.
+  GSAB compares the named cells during its usual read, including edits made by hand.
+  If any match differs, `ConflictError` stops the whole write. Sheets has no conditional
+  write, so a change between the check and the write can still be missed.
 
 ## Available now — Stable
 
@@ -136,15 +145,9 @@ piece is. The public summary lives at https://gsab.ajmalaksar.com/#roadmap.
 
 - **Relations / joins** — Sheets has no foreign keys or joins; a client-side join helper
   across sheets is feasible (read + join in Python), not DB-enforced. *(Researching)*
-- **Optimistic concurrency** — a `version` column + read-check-write to detect conflicts
-  (still racy without conditional writes). *(Researching)*
 - **Connection pooling semantics** — for Sheets this means rate-limited concurrency + shared
   auth across reusable clients, plus a batching layer; not persistent DB connections.
   *(Researching)*
-- **A JavaScript client** (Convex-style parity for lightweight JS apps) — *in progress*: the
-  no-auth public read/query/watch tier already works in the browser. A **hosted easy-mode auth
-  broker** is *Planned*. (The **MCP server** shipped in 0.8.0; **AccessPolicy** in 0.9.0; the
-  **access-control TUI** in 0.10.0 — see above.)
 
 ## Out of scope (and why)
 

@@ -37,6 +37,7 @@ Async unless noted. Import from `gsab`.
 - `await upsert(data: dict, *, key=None) -> "inserted" | "updated"` — insert, or update the row whose key matches (default key = the schema's primary key). Omitted fields keep their current value.
 - `await bulk_upsert(records: list[dict], *, key=None) -> {"inserted": int, "updated": int}` — batch insert-or-update; last entry wins per key. One append + one batched update. Read-check-write (no conditional write), so concurrent inserts of the same new key can race.
 - `await read(filters: dict | None = None, *, limit=None, offset=0, sort=None, fields=None) -> list[dict]` — dicts keyed by field name, schema-typed.
+  - Unknown filter fields raise `ValidationError` with the available names, including inside `$or`. This applies to all methods that take filters.
   - Filters: `{field: value}` (equality) or `{field: {op: value}}`. Values are converted to the column's type, so `"1"` and `1` find the same INTEGER row and `"2026-01-01"` works on a DATE; a value that can't be converted (`1.5` or `"abc"` on an INTEGER) equals nothing. A text column ordered against a number (`{"$gt": 9}`) compares numerically.
   - Rows a person has cleared are skipped, not returned as empty records.
   - Operators: `$eq $ne $gt $gte $lt $lte $in $nin $contains $regex`.
@@ -46,8 +47,9 @@ Async unless noted. Import from `gsab`.
 - `await find_one(filters) -> dict | None`; `await count(filters=None) -> int` *(Beta)*.
 - `select(*fields) -> QueryBuilder` *(Beta)* — injection-safe server-side query builder. Chain `.where(field, op, value)`, `.order_by(field, desc=False)`, `.limit(n)`, `.offset(n)`; inspect `.to_sql()` or execute `await .run()`. Operators: `= != < <= > >= contains starts_with ends_with in is_null is_not_null`. Values are quoted as gviz literals rather than interpolated (gviz has no escape sequences, so text containing both `'` and `"` raises `ValidationError`: use `read()` for it); `.run()` reads the live header first, so moved columns are followed; `in` expands to safe ORed equality because gviz has no IN operator.
 - `watch(*, interval=2.0, filters=None, key=None, emit_initial=True)` — **async generator (Experimental)**. Polls + diffs, yields `{"added", "updated", "removed"}` change sets (keyed on the primary key); sees writes from any connection or the Google UI. Polling (~interval s), not push. Run ONE watcher per sheet and fan out to N viewers (SSE/WebSocket) — see `gsab cookbook show realtime_api`. `async for change in db.watch(): ...`
-- `await update(filters: dict, updates: dict) -> int` — rows changed. `filters` must hold a condition (`{}`, `{"$or": [{}]}` and `{"id": {}}` raise `ValidationError`). Writes only the changed cells, so concurrent edits to *different* fields of the same row don't clobber each other.
-- `await delete(filters: dict, *, confirm=False) -> int` — rows deleted (handles duplicate rows correctly). `filters` must hold a condition (`{}`, `{"$or": [{}]}` and `{"id": {}}` raise `ValidationError`). If the policy sets `confirm_destructive`, pass `confirm=True`.
+- `await update(filters: dict, updates: dict, *, expect=None) -> int` — rows changed. `filters` must hold a condition (`{}`, `{"$or": [{}]}` and `{"id": {}}` raise `ValidationError`). Writes only the changed cells, so concurrent edits to *different* fields of the same row don't clobber each other.
+- `await delete(filters: dict, *, confirm=False, expect=None) -> int` — rows deleted (handles duplicate rows correctly). `filters` must hold a condition (`{}`, `{"$or": [{}]}` and `{"id": {}}` raise `ValidationError`). If the policy sets `confirm_destructive`, pass `confirm=True`.
+- For either write, pass the values you last saw, e.g. `await db.delete({"id": 1}, expect={"qty": 5})`. GSAB compares by column type, including encrypted columns. `None` means blank. An empty dict or unknown field raises `ValidationError`. If no rows match, the call returns `0`. Any mismatch raises `ConflictError` before any write. The check uses the usual read and catches manual edits. Sheets has no conditional write, so an edit can still land between the check and the write.
 - `await update_all(updates: dict) -> int`; `await delete_all(*, confirm=False) -> int` — every row, on purpose; the header stays.
 - `await query(sql: str) -> list[dict]` — server-side Google Visualization query. Columns are letters; `column(name)` maps a field to its letter. Schema columns come back typed/decrypted; aggregates stay gviz-native.
 - `column(field_name: str) -> str` — e.g. `"A"`. Follows the live header once the manager has read or written the tab; schema order until then.
@@ -85,11 +87,12 @@ Async unless noted. Import from `gsab`.
 | `QuotaExceededError` | Rate-limited; GSAB retries 429/5xx with backoff. |
 | `ValidationError` | A record, filter, argument or query was rejected (also a `ValueError`). |
 | `DuplicateKeyError` | A write would duplicate a `unique`/`primary_key` value — use `upsert()`. |
+| `ConflictError` | Re-read before retrying. `error.conflicts` lists each differing row's current checked values plus the primary key, or the filter fields if there's no key. It may contain decrypted values. |
 | `EncryptionError` | Encryption/decryption failed, or an encrypted schema has no key — pass `encryption_key=` or set `ENCRYPTION_KEY`. |
 | `PolicyError` | An `AccessPolicy` guardrail blocked the action (read-only, sheet not allowed, share-role cap, needs `confirm=True`). |
 | `APIError` | Unexpected Google Sheets API error. |
 
-Transient failures (429/5xx, dropped connections, timeouts) are retried automatically with exponential backoff before raising. An insert is retried only on rate limits: if the connection drops, `ConnectionError` says to check the sheet first, because Google may already have stored the row.
+`query()` raises `ConnectionError` immediately for TLS certificate errors. Transient failures (429/5xx, dropped connections, timeouts) are retried automatically with exponential backoff before raising. An insert is retried only on rate limits: if the connection drops, `ConnectionError` says to check the sheet first, because Google may already have stored the row.
 
 ## CLI
 
@@ -114,7 +117,7 @@ gsab tui [--policy PATH]                  # access-control TUI (needs `pip insta
 
 ## MCP server
 
-`gsab mcp` runs a Model Context Protocol server (stdio) so ANY MCP client (Claude Desktop/Code, Codex, Cursor, Zed, Cline, OpenCode, …) can use a sheet as a database. Tools: `create_sheet(title, columns, primary_key?)`, `columns`, `insert`, `read`, `update`, `delete`, `upsert`, `query`, `share`. Columns are text and follow the sheet's live header on every call. Uses your existing GSAB auth. Configure the client to run command `gsab` with args `["mcp"]`.
+`gsab mcp` runs a Model Context Protocol server (stdio) so ANY MCP client (Claude Desktop/Code, Codex, Cursor, Zed, Cline, OpenCode, …) can use a sheet as a database. Tools: `create_sheet(title, columns, primary_key?)`, `columns`, `insert`, `read`, `update`, `delete`, `upsert`, `query`, `share`. Columns are text and follow the sheet's live header on every call. If supplied, `primary_key` must be in `columns`. Both `update` and `delete` accept `expect` as a JSON object. Use `null` for an empty cell. Uses your existing GSAB auth. Configure the client to run command `gsab` with args `["mcp"]`.
 
 Access control: `gsab mcp --read-only` registers only the read/query tools; `gsab mcp --policy profile.json` binds an `AccessPolicy` (allowed sheets enforced before any network call, share-role cap, destructive-confirm). The `delete` tool is labeled destructive, takes `confirm` for policies that require it, and returns an explicit "permanent, cannot be undone" warning. Embedding: `from gsab.mcp.server import build_server; build_server(read_only=..., policy=...)`.
 

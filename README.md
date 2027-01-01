@@ -42,7 +42,7 @@ assert await db.count({"plan": "pro"}) == 1
 - **Friction-free auth** — `gsab auth login` opens a browser and uses the minimal `drive.file` scope. No Cloud project, no JSON keys. DIY modes cover existing sheets, your own OAuth client, gcloud, and service accounts.
 - **Schemas, keys & validation** — typed fields, validation rules, and enforced `primary_key` / `unique` columns checked on every write.
 - **Field encryption** — flag a field `encrypted=True` and it's sealed before it reaches the sheet.
-- **Async CRUD + upsert** — `insert / read / update / delete` (`insert` returns the stored row; `update` and `delete` need a condition, `update_all` / `delete_all` take every row) plus `upsert()` for idempotent insert-or-update on a primary key, with rich filters (`$gt / $in / $contains / $regex / $or` and more). Columns are matched by header name, so people can reorder them in the sheet.
+- **Async CRUD + upsert** — `insert / read / update / delete` (`insert` returns the stored row; `update` and `delete` need a condition, `update_all` / `delete_all` take every row) plus `upsert()` for idempotent insert-or-update on a primary key, with rich filters (`$gt / $in / $contains / $regex / $or` and more). Columns are matched by header name, so people can reorder them in the sheet. An unknown filter field, even inside `$or`, raises `ValidationError` and lists the available fields.
 - **Server-side queries** — `query()` runs the Google Visualization query language (filter, sort, aggregate) on Google's side, not in Python. Values come back type-correct.
 - **Reactive `watch()`** *(Experimental)* — an async generator that polls + diffs and emits `{added, updated, removed}`, seeing writes from any connection or the Google UI — drive a live, auto-updating UI. Polling (~1–2s), not push; one poller fans out to many viewers (see `examples/realtime-demo/`).
 - **pandas bridge** — `to_dataframe()` / `from_dataframe()` and `bulk_insert()` for the whole analytics ecosystem.
@@ -52,8 +52,28 @@ assert await db.count({"plan": "pro"}) == 1
 - **Access-control TUI** *(Experimental)* — `gsab tui` is a terminal cockpit over `AccessPolicy`: edit the guardrails, manage the allowlist, **probe** whether an op would be allowed or blocked (the real check the library and MCP run), and watch a **live activity feed**. Saves/loads the same profile `gsab mcp --policy` reads. `pip install "gsab[tui]"`.
 - **Actionable errors** — Google API errors become clear GSAB exceptions with retry/backoff and token refresh — readable by humans and LLM agents.
 - **Installable agent skills** — `gsab skill install` drops GSAB skills into `.claude/skills` (or `--portable` for any LLM) so your coding agent knows the real API.
-- **MCP server** — `gsab mcp` lets any MCP client (Claude, Codex, Cursor, Zed, …) use your Google Sheet as a database directly: create, insert, read, query, upsert, share. `--read-only` and `--policy` apply access controls. `pip install "gsab[mcp]"`.
+- **MCP server** — `gsab mcp` lets any MCP client (Claude, Codex, Cursor, Zed, …) use your Google Sheet as a database directly: create, insert, read, query, update, delete, upsert, share. A `primary_key` passed to `create_sheet` must be in `columns`. `--read-only` and `--policy` apply access controls. `pip install "gsab[mcp]"`.
 - **Secure tokens** — stored in your OS keychain (keyring), with a 0600-file fallback.
+
+## Catch conflicting edits (unreleased)
+
+Pass the values you last read in `expect` to `update()` or `delete()` (also available over MCP). GSAB checks the actual cells, including edits made by hand, in the same read it already makes.
+
+```python
+from gsab import ConflictError
+
+try:
+    await db.update({"id": 1}, {"qty": 4}, expect={"qty": 5})
+except ConflictError as error:
+    # If someone changed qty to 7, error.conflicts is [{"id": 1, "qty": 7}].
+    current = await db.get(1)
+```
+
+If any matching row differs, GSAB writes nothing. Re-read the rows and decide whether to retry. If no rows match, the call returns `0`. Use a nonempty dict of field values. GSAB compares by column type (`"5"` equals `5` for integers), and `None` means an empty cell.
+
+`error.conflicts` contains each differing row's checked values and primary key, or the filter fields if there's no key. It can contain decrypted values, so avoid logging it.
+
+**Sheets has no conditional write.** An edit between the check and the write can still be missed.
 
 ## Sheets consistency limits
 

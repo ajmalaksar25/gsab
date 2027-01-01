@@ -3,7 +3,17 @@
 All notable changes to GSAB are documented here. This project follows [Semantic Versioning](https://semver.org).
 Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatically.
 
-## [Unreleased]
+## Unreleased
+
+### Added
+- **Edit conflicts.** Pass the values you last read as `expect` to `update()` or `delete()`, including over MCP. If any matching row differs, GSAB raises `ConflictError` and writes nothing. The check uses the existing read. Sheets has no conditional write, so an edit after that read can still be missed.
+
+### Changed
+- **Unknown filter fields now raise `ValidationError`** in `read()`, `count()`, `find_one()`, `watch()`, `to_dataframe()` and MCP reads, even inside `$or`. A typo could previously return an empty or incorrect result. The error lists the unknown and available fields.
+
+### Fixed
+- MCP `create_sheet` rejects a `primary_key` missing from `columns` before creating a spreadsheet.
+- `query()` raises `ConnectionError` immediately on TLS certificate errors. Transient connection failures still retry.
 
 ## [0.13.0] — 2026-12-31
 
