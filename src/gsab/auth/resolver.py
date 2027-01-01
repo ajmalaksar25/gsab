@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import logging
 import os
 import tempfile
 import webbrowser
@@ -23,6 +22,7 @@ from requests.exceptions import RequestException
 from ..exceptions.custom_exceptions import AuthError
 from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
 from ..utils.links import parse_sheet_link
+from .browser import authorize
 
 DEFAULT_SCOPES = ("https://www.googleapis.com/auth/drive.file",)
 
@@ -300,7 +300,6 @@ def login(
     creds = _run_in_browser(
         _flow(InstalledAppFlow, config, _scopes(scopes)),
         open_browser=not no_browser,
-        success_message="You can close this tab. Your terminal shows the result.",
     )
     _save(creds)
     if bundled:
@@ -352,7 +351,7 @@ def open_sheets(
     else:
         config, bundled = _client_config()
     flow = _flow(_picker_flow(offered), config, list(DEFAULT_SCOPES))
-    options = {"authorization_prompt_message": None} if quiet else {}
+    options = {}
     if offered:
         options["file_ids"] = ",".join(offered)
     if len(offered) != 1:
@@ -360,7 +359,7 @@ def open_sheets(
     creds = _run_in_browser(
         flow,
         open_browser=not no_browser,
-        success_message="Done. You can close this tab.",
+        quiet=quiet,
         timeout_seconds=PICKER_SECONDS,
         prompt="consent",
         trigger_onepick="true",
@@ -450,20 +449,17 @@ def _flow(kind, config: dict, scopes: list[str]):
 
 
 def _run_in_browser(flow, **options) -> Credentials:
-    from google_auth_oauthlib.flow import WSGITimeoutError
     from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 
-    # Its INFO log holds the address Google returns to, with the sign-in code in it.
-    logging.getLogger("google_auth_oauthlib.flow").setLevel(logging.WARNING)
     flow.fetch_token = partial(flow.fetch_token, timeout=TOKEN_EXCHANGE_SECONDS)
     try:
-        return flow.run_local_server(port=0, **options)
+        return authorize(flow, **options)
     except webbrowser.Error as e:
         raise AuthError(
             "No browser could be opened here. Run it again in a terminal with --no-browser "
             "and open the printed address on this computer."
         ) from e
-    except WSGITimeoutError as e:
+    except TimeoutError as e:
         raise AuthError(
             "Nobody answered in the browser in time. Nothing was saved. If no window opened, "
             "run it in a terminal with --no-browser."

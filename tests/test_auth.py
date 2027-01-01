@@ -119,9 +119,7 @@ def signed_in(tmp_path, monkeypatch):
     class Flow:
         fetch_token = staticmethod(lambda **_: None)
 
-        def run_local_server(self, **kwargs):
-            return TokenCreds(DEFAULT_SCOPES)
-
+    monkeypatch.setattr(resolver, "authorize", lambda flow, **_: TokenCreds(DEFAULT_SCOPES))
     monkeypatch.setattr(InstalledAppFlow, "from_client_config", lambda config, scopes: Flow())
     monkeypatch.setattr(resolver, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(resolver, "TOKEN_PATH", tmp_path / "config" / "token.json")
@@ -156,13 +154,10 @@ def test_login_with_the_bundled_client_leaves_a_fresh_copy_for_gsab_js(signed_in
 def test_a_sign_in_that_fails_says_why_and_saves_nothing(
     signed_in, monkeypatch, failure, expected, message
 ):
-    from google_auth_oauthlib.flow import InstalledAppFlow
-
-    def run_local_server(self, **kwargs):
+    def authorize(flow, **options):
         raise failure
 
-    flow_type = type(InstalledAppFlow.from_client_config(None, None))
-    monkeypatch.setattr(flow_type, "run_local_server", run_local_server)
+    monkeypatch.setattr(resolver, "authorize", authorize)
     with pytest.raises(expected, match=message):
         resolver.login()
     assert not resolver.TOKEN_PATH.exists()
