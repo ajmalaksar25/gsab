@@ -22,6 +22,7 @@ Async unless noted. Import from `gsab`.
   - Reads include metadata, key checks and headers, even before writes or `select().run()`. Drive calls and the gviz request in `query()` are outside both budgets.
   - `await connect()` — resolve credentials + build the client (called lazily by SheetManager).
   - `is_connected() -> bool`
+  - `await sheet_info(sheet_id)` — `{"sheet_id", "title", "url", "tabs": [{"title", "url"}]}`.
   - Credential resolution order: explicit service account → cached `gsab auth login` token → gcloud ADC → (interactive browser).
 
 **Tests:** `MemoryConnection()` in place of `SheetConnection()` keeps sheets in memory (no account or network; call `create_sheet` first). Same validation, filters and types; `query()` / `select().run()` raise `ValidationError`.
@@ -41,7 +42,7 @@ Async unless noted. Import from `gsab`.
 - `await create_sheet(title) -> str` — create the spreadsheet, return its id.
 - `await create_tab() -> int` *(Beta)* — add this schema's tab to an already-bound spreadsheet, write its header row, and return the tab's numeric `sheetId`.
 - `await ensure_tab() -> int` *(Beta)* — return the tab id, creating the tab only when missing.
-- `await SheetManager.from_sheet(connection, sheet_id, *, tab=None, policy=None, encryption_key=None)` *(Beta)* — attach to an existing spreadsheet. `tab` is a title or zero-based index (default tab 0); the live header row becomes an all-optional STRING schema.
+- `await SheetManager.from_sheet(connection, sheet_id, *, tab=None, policy=None, encryption_key=None)` *(Beta)* — attach to an existing spreadsheet. `tab` is a title or zero-based index (default tab 0); the live header row becomes an all-optional STRING schema. `sheet_id` also takes the sheet's link; a link to a tab opens that tab.
 - `await insert(data: dict) -> dict` — returns the stored row as `read()` would give it (defaults and types filled in), without an extra API call.
 - Every write puts each value under the live header with that field's name, so people can reorder or add columns in Google Sheets. An empty first row gets the schema's header; a schema field with no header is added as a new column at the right end.
 - `await bulk_insert(records: list[dict], *, returning=False) -> int | list[dict]` — many rows in one append; returns the count, or with `returning=True` the stored rows in input order. Rejects a duplicate `unique`/`primary_key` value with `DuplicateKeyError`.
@@ -93,7 +94,7 @@ Async unless noted. Import from `gsab`.
 |---|---|
 | `AuthError` | Not signed in, or token expired/revoked → run `gsab auth login`. |
 | `ConnectionError` | Could not reach Google (network drop/timeout). |
-| `NotFoundError` | Spreadsheet or tab not found — check the id / tab name. |
+| `NotFoundError` | Spreadsheet or tab not found — check the id / tab name. Google also says this for a sheet GSAB may not reach: run `gsab open "LINK"`. |
 | `PermissionDeniedError` | Account can't access the sheet, or scope not granted. |
 | `QuotaExceededError` | Rate-limited; GSAB retries 429/5xx with backoff. |
 | `ValidationError` | A record, filter, argument or query was rejected (also a `ValueError`). |
@@ -109,6 +110,7 @@ Async unless noted. Import from `gsab`.
 
 ```bash
 gsab auth login [--full] [--client-secrets PATH] [--no-browser]
+gsab open [LINK] [--no-browser]           # choose existing sheets in Google's file window
 gsab auth status [--json]
 gsab auth logout
 gsab version
@@ -128,7 +130,7 @@ gsab tui [--policy PATH]                  # access-control TUI (needs `pip insta
 
 ## MCP server
 
-`gsab mcp` runs a Model Context Protocol server (stdio) so ANY MCP client (Claude Desktop/Code, Codex, Cursor, Zed, Cline, OpenCode, …) can use a sheet as a database. Tools: `create_sheet(title, columns, primary_key?)`, `columns`, `insert`, `read`, `update`, `delete`, `upsert`, `query`, `share`. Columns are text and follow the sheet's live header on every call. If supplied, `primary_key` must be in `columns`. Both `update` and `delete` accept `expect` as a JSON object. Use `null` for an empty cell. Uses your existing GSAB auth. Configure the client to run command `gsab` with args `["mcp"]`.
+`gsab mcp` runs a Model Context Protocol server (stdio) so ANY MCP client (Claude Desktop/Code, Codex, Cursor, Zed, Cline, OpenCode, …) can use a sheet as a database. Tools: `create_sheet(title, columns, primary_key?)`, `columns`, `insert`, `read`, `update`, `delete`, `upsert`, `query`, `share`, `open_sheet(link?)`. When a sheet is refused, or the user names one without a link, call `open_sheet`: the user chooses it in Google's window, and the answer lists its tabs. If it answers `waiting`, ask the user to choose, then call it again with the same link. Every `sheet_id` also takes a link, and a tab's link works on that tab. Columns are text and follow the sheet's live header on every call. If supplied, `primary_key` must be in `columns`. Both `update` and `delete` accept `expect` as a JSON object. Use `null` for an empty cell. Uses your existing GSAB auth. Configure the client to run command `gsab` with args `["mcp"]`.
 
 Access control: `gsab mcp --read-only` registers only the read/query tools; `gsab mcp --policy profile.json` binds an `AccessPolicy` (allowed sheets enforced before any network call, share-role cap, destructive-confirm). The `delete` tool is labeled destructive, takes `confirm` for policies that require it, and returns an explicit "permanent, cannot be undone" warning. Embedding: `from gsab.mcp.server import build_server; build_server(read_only=..., policy=...)`.
 

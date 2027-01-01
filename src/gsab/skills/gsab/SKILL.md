@@ -62,7 +62,8 @@ asyncio.run(main())
 
 - Await the manager's data methods inside an async function.
 - To join two `read()` results in Python, use `from gsab import join` and `join(orders, customers, on=("customer_id", "id"), how="left", suffix="_customer")` (Beta, API may change). This is synchronous. Match the key types in both schemas.
-- One `SheetManager` binds one `SheetConnection` + one `Schema` (one tab). `create_sheet(title)` makes a new spreadsheet; set `db.sheet_id` to use an existing one.
+- One `SheetManager` binds one `SheetConnection` + one `Schema` (one tab). `create_sheet(title)` makes a new spreadsheet.
+- For a sheet the user already has, run `gsab open "LINK"` (without a link they browse their sheets). It waits while they choose the sheet in Google's window. Then use `await SheetManager.from_sheet(SheetConnection(), "LINK")`. Do the same after a `NotFoundError` or `PermissionDeniedError` on a sheet GSAB didn't create. Don't suggest `gsab auth login --full` for this.
 - For bursts, share one `SheetConnection(reads_per_minute=60, writes_per_minute=60)` across managers (Beta, API may change). Each optional budget counts Sheets requests including retries. Leave room for other connections.
 - A `primary_key=True` (or `unique=True`) field is enforced: a duplicate `insert` raises `DuplicateKeyError`. Use `upsert(data)` / `bulk_upsert(records)` for idempotent insert-or-update keyed on the PK (read-check-write; concurrent inserts of the same new key can still race).
 - Unknown filter fields raise `ValidationError`, even inside `$or`. Check the listed field names. For MCP `create_sheet`, choose a `primary_key` from `columns` or omit it.

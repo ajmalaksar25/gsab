@@ -21,7 +21,7 @@ classifiers = [
 dependencies = [
     "google-api-python-client>=2.31.0",
     "google-auth>=2.3.3",
-    "google-auth-oauthlib>=0.5.0",
+    "google-auth-oauthlib>=1.3.0",
     "cryptography>=35.0.0",
     "requests>=2.25.0",
     "typer>=0.12.0",
@@ -43,7 +43,8 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ajmalaksar25/gsab"
+Homepage = "https://gsab.ajmalaksar.com"
+Documentation = "https://gsab.ajmalaksar.com/docs"
 Repository = "https://github.com/ajmalaksar25/gsab"
 Issues = "https://github.com/ajmalaksar25/gsab/issues"
 

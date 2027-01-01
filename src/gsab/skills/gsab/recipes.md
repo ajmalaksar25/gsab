@@ -109,9 +109,12 @@ except GSABError as e:
 ## Use an existing spreadsheet (instead of create_sheet)
 
 ```python
-db = SheetManager(SheetConnection(), schema)
-db.sheet_id = "1AbC...your-spreadsheet-id"     # the tab must match schema.name
+# once per sheet, in a terminal: gsab open "LINK"
+db = await SheetManager.from_sheet(SheetConnection(), "LINK")   # text columns, from the header row
 rows = await db.read()
+
+# with your own column types; the tab must match schema.name
+db = SheetManager(SheetConnection(), schema, sheet_id="LINK")
 ```
 
 ## Servers / CI (no browser)

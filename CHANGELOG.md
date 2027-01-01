@@ -6,6 +6,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ## [Unreleased]
 
 ### Added
+- **`gsab open`: use sheets you already have.** Choose them in Google's own file window; GSAB then reaches those and no others. Before, this needed `gsab auth login --full`, which covers every sheet in the account. With a link, the window offers only that sheet.
+- **MCP `open_sheet`.** An agent that is refused a sheet opens the same window for the user and carries on. It returns each sheet's title and tabs. Also available with `--read-only`; `allowed_sheets` still applies.
+- **Links work as sheet ids** in `db.sheet_id`, `SheetManager(sheet_id=...)`, `from_sheet()` and every MCP tool. `from_sheet()` and the MCP tools open the tab the link points to.
+- **`SheetConnection.sheet_info(sheet_id)`** returns a sheet's title, link and tabs.
 - **Edit conflicts.** Pass the values you last read as `expect` to `update()` or `delete()`, including over MCP. If any matching row differs, GSAB raises `ConflictError` and writes nothing. The check uses the existing read. Sheets has no conditional write, so an edit after that read can still be missed.
 - **Shared request budgets (Beta).** Set `reads_per_minute` or `writes_per_minute` on `SheetConnection` to queue Sheets API attempts across its managers. Both are off by default.
 - **`gsab.join()` (Beta).** Combine two `read()` results in Python with an inner or left join. Use `suffix` to keep fields with the same name.
@@ -16,6 +20,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - **`chart(kind="PIE")` takes one `y` field.** More than one raises `ValidationError`; the extra ones were dropped without a word.
 
 ### Fixed
+- A sign-in on a computer without a browser says to use `--no-browser` instead of ending in a Python traceback.
 - **Bar and combo charts work.** Google refused every `chart(kind="BAR")` and `chart(kind="COMBO")`. A combo chart draws its first `y` field as columns and the others as lines.
 - **`gsab auth login`.** Pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
 - MCP `create_sheet` rejects a `primary_key` missing from `columns` before creating a spreadsheet.

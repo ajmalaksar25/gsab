@@ -16,6 +16,7 @@ from .. import __version__
 from ..auth import FULL_SCOPES
 from ..auth import login as _login
 from ..auth import logout as _logout
+from ..auth import open_sheets as _open_sheets
 from ..auth import status as _status
 from ..exceptions import GSABError
 
@@ -135,6 +136,37 @@ def auth_login(
         raise typer.Exit(1) from None
     mode = "full (all sheets)" if full else "default (GSAB's own sheets)"
     typer.secho(f"Signed in [{mode}]. Token cached.", fg=typer.colors.GREEN)
+    if not full:
+        typer.echo("To use a sheet you already have: gsab open")
+
+
+@app.command("open")
+def open_cmd(
+    link: str | None = typer.Argument(None, help="The sheet's link. Omit it to browse yours."),
+    no_browser: bool = typer.Option(
+        False, "--no-browser", help="Print the URL instead of opening a browser."
+    ),
+) -> None:
+    """Use sheets you already have: choose them in Google's file window."""
+    from ..core.connection import SheetConnection
+
+    async def describe(ids: list[str]) -> list[dict]:
+        conn = SheetConnection()
+        return [await conn.sheet_info(sheet_id) for sheet_id in ids]
+
+    try:
+        sheets = asyncio.run(describe(_open_sheets(link, no_browser=no_browser)))
+    except GSABError as e:
+        typer.secho(str(e), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from None
+    for sheet in sheets:
+        typer.secho(f"Ready: {sheet['title']}", fg=typer.colors.GREEN)
+        typer.echo(f"  {sheet['url']}")
+        typer.echo(f"  Tabs: {', '.join(tab['title'] for tab in sheet['tabs'])}")
+    typer.echo("\nIn Python:")
+    typer.echo(
+        f"  db = await SheetManager.from_sheet(SheetConnection(), {(link or sheets[0]['url'])!r})"
+    )
 
 
 @auth_app.command("status")

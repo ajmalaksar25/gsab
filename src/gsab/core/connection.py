@@ -8,6 +8,8 @@ from googleapiclient.discovery import build
 
 from ..auth.resolver import DEFAULT_SCOPES, resolve_credentials
 from ..exceptions.custom_exceptions import ConnectionError, GSABError, ValidationError
+from ..utils.errors import execute
+from ..utils.links import sheet_url
 
 
 class _MinuteBudget:
@@ -104,6 +106,27 @@ class SheetConnection:
             raise
         except Exception as e:
             raise ConnectionError(f"Failed to connect to Google Sheets API: {e}") from e
+
+    async def sheet_info(self, sheet_id: str) -> dict:
+        """Return a spreadsheet's id, title, url and tabs, each tab with a link of its own."""
+        if not self.is_connected():
+            await self.connect()
+        meta = await execute(
+            self.service.spreadsheets().get(
+                spreadsheetId=sheet_id, fields="properties.title,sheets.properties(sheetId,title)"
+            ),
+            budget=self._reads,
+            op="sheet_info",
+        )
+        tabs = [tab["properties"] for tab in meta["sheets"]]
+        return {
+            "sheet_id": sheet_id,
+            "title": meta["properties"]["title"],
+            "url": sheet_url(sheet_id),
+            "tabs": [
+                {"title": tab["title"], "url": sheet_url(sheet_id, tab["sheetId"])} for tab in tabs
+            ],
+        }
 
     def authorized_session(self):
         """Return a persistent AuthorizedSession for gviz queries."""

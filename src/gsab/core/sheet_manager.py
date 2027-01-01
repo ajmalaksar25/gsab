@@ -22,6 +22,7 @@ from ..exceptions.custom_exceptions import (
 from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
 from ..utils.encryption import Encryptor
 from ..utils.errors import execute
+from ..utils.links import parse_sheet_link
 from ._charts import _BASIC_CHARTS as _BASIC_CHARTS
 from ._charts import _CHART_TYPES as _CHART_TYPES
 from ._charts import add_chart_request, chart_spec, validate_chart_args
@@ -109,11 +110,13 @@ class SheetManager:
 
     @property
     def sheet_id(self) -> str | None:
-        """The bound spreadsheet id."""
+        """The bound spreadsheet id. Setting it also takes the sheet's link."""
         return self._sheet_id
 
     @sheet_id.setter
     def sheet_id(self, value: str | None) -> None:
+        if value:
+            value, _ = parse_sheet_link(value)
         if value != self._sheet_id:
             self._forget_tab_metadata()
         self._sheet_id = value
@@ -339,9 +342,13 @@ class SheetManager:
         policy: AccessPolicy | None = None,
         encryption_key: str | None = None,
     ) -> "SheetManager":
-        """Attach to an existing spreadsheet tab, inferring text fields from its header."""
+        """Attach to an existing spreadsheet tab, inferring text fields from its header.
+
+        ``sheet_id`` also takes the sheet's link; a link to a tab opens that tab.
+        """
         if not sheet_id:
-            raise ValidationError("from_sheet requires a spreadsheet id.")
+            raise ValidationError("from_sheet requires a spreadsheet id or link.")
+        sheet_id, gid = parse_sheet_link(sheet_id)
         policy_obj = policy or AccessPolicy()
         policy_obj.ensure_sheet_allowed(sheet_id)
         if not connection.is_connected():
@@ -357,7 +364,7 @@ class SheetManager:
         sheets = meta.get("sheets") or []
         if not sheets:
             raise NotFoundError(f"Spreadsheet {sheet_id} has no tabs, or was not found.")
-        properties = select_tab_properties(sheets, tab, sheet_id)
+        properties = select_tab_properties(sheets, tab, sheet_id, gid=gid)
         tab_title = properties.get("title")
         if not tab_title:
             raise NotFoundError(f"Spreadsheet {sheet_id} has no readable tab title.")

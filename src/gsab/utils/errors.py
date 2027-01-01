@@ -42,6 +42,11 @@ _RETRYABLE_NETWORK = (
 
 _LOCAL_FILE_ERRORS = (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError)
 
+_OPEN_HINT = (
+    'If GSAB did not create this sheet, run `gsab open "LINK"` (over MCP, call open_sheet) '
+    "and choose it in Google's window."
+)
+
 # httplib2.Http is not thread-safe, and requests built from one service share it.
 _EXECUTE_THREAD_LOCK = threading.Lock()
 
@@ -58,11 +63,13 @@ def error_for_status(status: int, detail: str) -> GSABError:
             return QuotaExceededError(f"Google API quota exceeded ({detail}). Wait, then retry.")
         return PermissionDeniedError(
             f"Access denied ({detail}). Check this account can open the spreadsheet "
-            "and that the needed scopes were granted at login."
+            "and that the needed scopes were granted at login. "
+            f"{_OPEN_HINT}"
         )
     if status == 404:
         return NotFoundError(
-            f"Spreadsheet or tab not found ({detail}). Check the sheet id and tab name."
+            f"Spreadsheet or tab not found ({detail}). Check the sheet id and tab name. "
+            f"{_OPEN_HINT}"
         )
     if status == 429:
         return QuotaExceededError(

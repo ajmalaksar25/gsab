@@ -1,31 +1,50 @@
 """GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
+import asyncio
+from concurrent.futures import Future
 from copy import copy
 from dataclasses import replace
+from threading import Thread
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from ..auth import open_sheets
+from ..core._rows import select_tab_properties
 from ..core.connection import SheetConnection
 from ..core.policy import AccessPolicy
 from ..core.schema import Field, FieldType, Schema, _convert_string
 from ..core.sheet_manager import SheetManager
-from ..exceptions.custom_exceptions import ValidationError
+from ..exceptions.custom_exceptions import (
+    AuthError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 from ..utils.errors import execute
+from ..utils.links import parse_sheet_link, sheet_url
+
+PICK_WAIT_SECONDS = 45
 
 
 class _ServerState:
     def __init__(self, policy: AccessPolicy):
         self.policy = policy
         self.managers: dict[str, SheetManager] = {}
+        self.picks: dict[str | None, Future[list[str]]] = {}
 
     async def attach(self, sheet_id: str) -> SheetManager:
         """Bind a SheetManager to a sheet; its text columns follow the live header."""
-        manager = self.managers.get(sheet_id)
-        if manager is None or sheet_id not in manager._created_ids:
+        sheet_id, gid = parse_sheet_link(sheet_id)
+        key = sheet_id if gid is None else sheet_url(sheet_id, gid)
+        created = self.created(sheet_id)
+        if not created:
             self.policy.ensure_sheet_allowed(sheet_id)
+        manager = self.managers.get(key)
         if manager is None:
-            manager = await self._bind(sheet_id)
+            manager = await self._bind(sheet_id, gid)
+            if created:
+                manager._created_ids.add(sheet_id)
         await manager._refresh_headers()
         known = manager.schema
         names = list(dict.fromkeys(manager._headers))
@@ -38,10 +57,54 @@ class _ServerState:
             manager.schema = Schema(known.name, fields)
         elif not names and not known.fields:
             raise ValidationError(f"Sheet {sheet_id} has no header row to infer columns from.")
-        self.managers[sheet_id] = manager
+        self.managers[key] = manager
         return manager
 
-    async def _bind(self, sheet_id: str) -> SheetManager:
+    def created(self, sheet_id: str) -> bool:
+        return any(sheet_id in manager._created_ids for manager in self.managers.values())
+
+    async def open_sheet(self, link: str | None = None) -> dict[str, Any]:
+        """Get access to a sheet the user already has. Use it when a sheet is not found or
+        access is denied, or when they mention a sheet of theirs without a link.
+
+        Opens Google's own file window in the user's browser if GSAB has no access yet; the
+        user clicks the sheet there. Returns each sheet's id, title and tabs. Pass a tab's
+        ``url`` as ``sheet_id`` to the other tools to work in that tab.
+        """
+        sheet_id = parse_sheet_link(link)[0] if link else None
+        if sheet_id:
+            if not self.created(sheet_id):
+                self.policy.ensure_sheet_allowed(sheet_id)
+            try:
+                sheets = [await SheetConnection().sheet_info(sheet_id)]
+                self.picks.pop(sheet_id, None)
+                return {"sheets": sheets}
+            except (AuthError, NotFoundError, PermissionDeniedError):
+                pass
+        ids = await self.pick(sheet_id)
+        if ids is None:
+            return {
+                "waiting": "Google's file window is open in the user's browser. Ask them to choose "
+                "the sheet there, then call open_sheet again with the same link. If no window "
+                f"opened, ask them to run `gsab open {sheet_id or ''}` in a terminal."
+            }
+        for one in ids:
+            self.policy.ensure_sheet_allowed(one)
+        conn = SheetConnection()
+        return {"sheets": [await conn.sheet_info(one) for one in ids]}
+
+    async def pick(self, sheet_id: str | None) -> list[str] | None:
+        picked = self.picks.get(sheet_id)
+        if picked is None:
+            picked = self.picks[sheet_id] = Future()
+            Thread(target=_choose, args=(picked, sheet_id), daemon=True).start()
+        await asyncio.wait([asyncio.wrap_future(picked)], timeout=PICK_WAIT_SECONDS)
+        if not picked.done():
+            return None
+        self.picks.pop(sheet_id, None)
+        return picked.result()
+
+    async def _bind(self, sheet_id: str, gid: int | None) -> SheetManager:
         conn = SheetConnection()
         await conn.connect()
         meta = await execute(
@@ -51,12 +114,15 @@ class _ServerState:
             budget=conn._reads,
             op="mcp_attach",
         )
-        tab = meta["sheets"][0]["properties"]["title"]
+        tab = select_tab_properties(meta["sheets"], None, sheet_id, gid=gid)["title"]
         return SheetManager(conn, Schema(tab, []), policy=self.policy, sheet_id=sheet_id)
 
 
-def _url(sheet_id: str) -> str:
-    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+def _choose(picked: "Future[list[str]]", sheet_id: str | None) -> None:
+    try:
+        picked.set_result(open_sheets(sheet_id, quiet=True))
+    except Exception as e:
+        picked.set_exception(e)
 
 
 def _stringify_row(row: dict[str, Any]) -> dict[str, str]:
@@ -86,7 +152,7 @@ def _make_tools(state: _ServerState) -> dict[str, tuple]:
         db = SheetManager(SheetConnection(), schema, policy=state.policy)
         sheet_id = await db.create_sheet(title)
         state.managers[sheet_id] = db
-        return {"sheet_id": sheet_id, "url": _url(sheet_id)}
+        return {"sheet_id": sheet_id, "url": sheet_url(sheet_id)}
 
     async def columns(sheet_id: str) -> list[str]:
         """List the column names (header row) of a sheet."""
@@ -157,7 +223,7 @@ def _make_tools(state: _ServerState) -> dict[str, tuple]:
         return {"url": url, "csv_url": db.csv_url, "role": state.policy.resolve_share_role(role)}
 
     return {
-        "read": (columns, read, query),
+        "read": (columns, read, query, state.open_sheet),
         "write": (create_sheet, insert, update, delete, upsert, share),
     }
 

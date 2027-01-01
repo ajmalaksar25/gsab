@@ -26,6 +26,23 @@ gsab doctor --live        # prove it works end to end
 
 Then define a schema and read/write your sheet. **Full usage, examples and the API → [the documentation](https://gsab.ajmalaksar.com/docs).** `gsab import data.csv` loads a CSV, and `gsab cookbook list` shows ready recipes.
 
+## Use a sheet you already have
+
+GSAB can reach the sheets it creates and the ones you choose. To choose one:
+
+```bash
+gsab open "https://docs.google.com/spreadsheets/d/..."   # or just `gsab open` to browse yours
+```
+
+Google's own file window opens in your browser. Pick the sheet, and GSAB can read and write that one, nothing else in your Drive. Then use its link:
+
+```python
+db = await SheetManager.from_sheet(SheetConnection(), "https://docs.google.com/spreadsheets/d/...")
+rows = await db.read()
+```
+
+A link works wherever GSAB takes a sheet id, and `from_sheet()` opens the tab the link points to. Over MCP, the agent opens the window for you. `gsab auth login --full` still gives access to every sheet in your account.
+
 ## Testing your app
 
 `MemoryConnection` keeps sheets in memory, so your tests need no Google account or network. It runs the same validation, filters and type conversion; only `query()` / `select().run()` are not available, because Google runs those.
@@ -39,7 +56,7 @@ assert await db.count({"plan": "pro"}) == 1
 
 ## Features
 
-- **Friction-free auth** — `gsab auth login` opens a browser and uses the minimal `drive.file` scope. No Cloud project, no JSON keys. DIY modes cover existing sheets, your own OAuth client, gcloud, and service accounts.
+- **Friction-free auth** — `gsab auth login` opens a browser and uses the minimal `drive.file` scope. No Cloud project, no JSON keys. Your own OAuth client, gcloud and service accounts work too.
 - **Schemas, keys & validation** — typed fields, validation rules, and enforced `primary_key` / `unique` columns checked on every write.
 - **Field encryption** — flag a field `encrypted=True` and it's sealed before it reaches the sheet.
 - **Async CRUD + upsert** — `insert / read / update / delete` (`insert` returns the stored row; `update` and `delete` need a condition, `update_all` / `delete_all` take every row) plus `upsert()` for idempotent insert-or-update on a primary key, with rich filters (`$gt / $in / $contains / $regex / $or` and more). Columns are matched by header name, so people can reorder them in the sheet. An unknown filter field, even inside `$or`, raises `ValidationError` and lists the available fields.
@@ -52,7 +69,7 @@ assert await db.count({"plan": "pro"}) == 1
 - **Access-control TUI** *(Experimental)* — `gsab tui` is a terminal cockpit over `AccessPolicy`: edit the guardrails, manage the allowlist, **probe** whether an op would be allowed or blocked (the real check the library and MCP run), and watch a **live activity feed**. Saves/loads the same profile `gsab mcp --policy` reads. `pip install "gsab[tui]"`.
 - **Actionable errors** — Google API errors become clear GSAB exceptions with retry/backoff and token refresh — readable by humans and LLM agents.
 - **Installable agent skills** — `gsab skill install` drops GSAB skills into `.claude/skills` (or `--portable` for any LLM) so your coding agent knows the real API.
-- **MCP server** — `gsab mcp` lets any MCP client (Claude, Codex, Cursor, Zed, …) use your Google Sheet as a database directly: create, insert, read, query, update, delete, upsert, share. A `primary_key` passed to `create_sheet` must be in `columns`. `--read-only` and `--policy` apply access controls. `pip install "gsab[mcp]"`.
+- **MCP server** — `gsab mcp` lets any MCP client (Claude, Codex, Cursor, Zed, …) use your Google Sheet as a database directly: create, insert, read, query, update, delete, upsert, share. If you ask for a sheet it can't reach, it opens Google's file window so you can choose it. A `primary_key` passed to `create_sheet` must be in `columns`. `--read-only` and `--policy` apply access controls. `pip install "gsab[mcp]"`.
 - **Secure tokens** — stored in your OS keychain (keyring), with a 0600-file fallback.
 
 ## Catch conflicting edits

@@ -39,6 +39,7 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
 ## Available now — Stable
 
 - **Auth**: friction-free `gsab auth login` (minimal `drive.file` scope, no Cloud project);
+  `gsab open` to choose sheets you already have (unreleased);
   service-account + gcloud for servers. Tokens auto-refresh; a failed/revoked refresh →
   `AuthError`.
 - **Schema as an ORM-lite**: `Schema` + `Field`/`FieldType`, `create_sheet()` = define and
