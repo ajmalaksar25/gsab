@@ -13,7 +13,7 @@ jobs:
     env:
       MCP_PUBLISHER_VERSION: v1.8.69
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
       - name: Download and verify mcp-publisher
         run: |

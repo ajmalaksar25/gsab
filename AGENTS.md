@@ -25,7 +25,7 @@ to do: `.github/workflows/tests.yml`, `tests/test_conventions.py`, `tests/test_p
   bundled client actually *parses* through the login path, not just that the file exists.
 
 ## Release (SemVer)
-1. Bump `__version__` in `src/gsab/__init__.py` and add a matching `## [X.Y.Z] — YYYY-MM-DD`
+1. Bump `__version__` in `src/gsab/__init__.py` and both versions in `server.json`, and add a matching `## [X.Y.Z] — YYYY-MM-DD`
    entry to `CHANGELOG.md`. The GitHub release takes its notes from it.
 2. Read the README as a newcomer: does it name what this release adds or changes, and does it
    still look right on GitHub and PyPI, light and dark, on a phone? PyPI shows a new README only
