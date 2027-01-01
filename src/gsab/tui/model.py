@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.policy import AccessPolicy
-from ..exceptions import PolicyError
+from ..exceptions import PolicyError, ValidationError
 
 OPERATIONS = [
     "read",
@@ -58,7 +58,7 @@ def probe(
             role = policy.resolve_share_role(share_role)
             return True, f"allowed — shares as '{role}'"
         return True, "allowed"
-    except PolicyError as e:
+    except (PolicyError, ValidationError) as e:
         return False, str(e)
 
 

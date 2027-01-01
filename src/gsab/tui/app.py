@@ -24,7 +24,8 @@ from textual.widgets import (
 )
 
 from ..core.policy import AccessPolicy
-from ..exceptions import GSABError
+from ..exceptions import GSABError, ValidationError
+from ..utils.links import parse_sheet_link
 from .model import OPERATIONS, event_for, format_event, probe
 
 _ROLES = [("reader", "reader"), ("commenter", "commenter"), ("writer", "writer")]
@@ -96,7 +97,7 @@ class PolicyConsole(App):
                     value=self.policy.allowed_sheets is not None,
                 )
                 with Horizontal(classes="row"):
-                    yield Input(placeholder="spreadsheet id", id="new_sheet")
+                    yield Input(placeholder="spreadsheet id or link", id="new_sheet")
                     yield Button("Add", id="add_sheet", variant="primary")
                 yield ListView(*[ListItem(Label(s)) for s in self._sheets], id="allowlist")
                 yield Button("Remove selected", id="remove_sheet")
@@ -197,7 +198,11 @@ class PolicyConsole(App):
     @on(Button.Pressed, "#add_sheet")
     def _add_sheet(self) -> None:
         box = self.query_one("#new_sheet", Input)
-        sid = box.value.strip()
+        try:
+            sid, _ = parse_sheet_link(box.value)
+        except ValidationError as e:
+            self.notify(str(e), severity="error")
+            return
         if not sid or sid in self._sheets:
             box.value = ""
             return

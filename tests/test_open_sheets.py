@@ -54,6 +54,13 @@ def google(tmp_path, monkeypatch):
                 Thread(target=visit, args=(f"{query['redirect_uri']}?{urlencode(back)}",)).start()
             return True
 
+        async def opened(self):
+            for _ in range(400):
+                if self.asked:
+                    return
+                await asyncio.sleep(0.05)
+            pytest.fail("no window opened")
+
         def saved(self):
             path = resolver.TOKEN_PATH
             return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
@@ -383,6 +390,10 @@ def test_an_api_that_is_switched_off_keeps_googles_instructions():
 def test_an_allowlist_takes_links():
     policy = AccessPolicy(allowed_sheets=[LINK])
     policy.ensure_sheet_allowed(ID)
+    policy.ensure_sheet_allowed(LINK)
+    AccessPolicy(allowed_sheets=[ID]).ensure_sheet_allowed(LINK)
+    with pytest.raises(ValidationError, match="^allowed_sheets: .*not a link"):
+        AccessPolicy(allowed_sheets=["https://docs.google.com/document/d/x/edit"])
     with pytest.raises(PolicyError):
         policy.ensure_sheet_allowed(OTHER)
 
@@ -461,6 +472,7 @@ class TestMCP:
             waiting = (await self.call(built, "open_sheet"))["waiting"]
             assert "call open_sheet again" in waiting
             assert "`gsab open`" in waiting
+        await google.opened()
         assert len(google.asked) == 1
         sheets.reachable = {ID}
         back = {"state": google.asked[0]["state"], "code": "c", "picked_file_ids": ID}
@@ -524,6 +536,7 @@ class TestMCP:
         assert "sheets" in await state.open_sheet(LINK)
         sheets.reachable = set()
         assert "waiting" in await state.open_sheet(LINK)
+        await google.opened()
         assert len(google.asked) == 1
 
     async def test_an_answer_nobody_collects_expires(self, server, google, sheets, monkeypatch):

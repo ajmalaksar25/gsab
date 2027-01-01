@@ -75,6 +75,8 @@ def test_probe_matrix_and_event_formatting():
 
     allowlist = AccessPolicy(allowed_sheets=["OK"])
     assert probe(allowlist, "read", "OK")[0] is True
+    assert probe(allowlist, "read", "https://docs.google.com/spreadsheets/d/OK/edit")[0] is True
+    assert "not a link" in probe(allowlist, "read", "https://example.com/")[1]
     allowed, detail = probe(allowlist, "read", "NOPE")
     assert not allowed and "allowed_sheets" in detail
     assert probe(allowlist, "create_sheet", "NOPE")[0] is True
@@ -98,7 +100,7 @@ def test_probe_matrix_and_event_formatting():
 
 async def test_app_probe_edit_persist_and_alias_profile(tmp_path):
     pytest.importorskip("textual")
-    from textual.widgets import Input, Select, Switch
+    from textual.widgets import Button, Input, Select, Switch
 
     from gsab.tui.app import PolicyConsole
 
@@ -114,11 +116,16 @@ async def test_app_probe_edit_persist_and_alias_profile(tmp_path):
         await pilot.pause()
         assert len(app.query_one("#feed").lines) > feed_before
         app.query_one("#allowlist_enabled", Switch).value = True
-        app.query_one("#new_sheet", Input).value = "SHEET1"
+        app.query_one("#new_sheet", Input).value = "https://docs.google.com/spreadsheets/d/SHEET1/"
         await pilot.pause()
         await pilot.click("#add_sheet")
         await pilot.pause()
         assert app.policy.allowed_sheets == ["SHEET1"]
+        app.query_one("#new_sheet", Input).value = "https://example.com/"
+        app.query_one("#add_sheet", Button).press()
+        await pilot.pause()
+        assert app.policy.allowed_sheets == ["SHEET1"]
+        assert app.query_one("#new_sheet", Input).value, "a refused link stays to be corrected"
         path = str(tmp_path / "pol.json")
         app.query_one("#profile_path", Input).value = path
         await pilot.pause()

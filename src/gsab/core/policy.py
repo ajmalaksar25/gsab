@@ -65,6 +65,13 @@ class AccessPolicy:
             raise ValidationError(
                 "allowed_sheets must be None or a list of spreadsheet ids or links."
             )
+        try:
+            self._allowed_ids()
+        except ValidationError as e:
+            raise ValidationError(f"allowed_sheets: {e}") from e
+
+    def _allowed_ids(self) -> set[str]:
+        return {parse_sheet_link(allowed)[0] for allowed in self.allowed_sheets or []}
 
     def ensure_writable(self, op: str) -> None:
         """Raise ``PolicyError`` if the policy is read-only."""
@@ -73,9 +80,8 @@ class AccessPolicy:
 
     def ensure_sheet_allowed(self, sheet_id: str) -> None:
         """Raise ``PolicyError`` if ``sheet_id`` is outside an explicit allowlist."""
-        if self.allowed_sheets is not None and sheet_id not in {
-            parse_sheet_link(allowed)[0] for allowed in self.allowed_sheets
-        }:
+        sheet_id, _ = parse_sheet_link(sheet_id)
+        if self.allowed_sheets is not None and sheet_id not in self._allowed_ids():
             raise PolicyError(
                 f"Sheet {sheet_id} is not in this AccessPolicy's allowed_sheets. "
                 "Add it to allowed_sheets to operate on it."
