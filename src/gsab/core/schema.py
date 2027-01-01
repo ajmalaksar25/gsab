@@ -464,7 +464,7 @@ def _rule_errors(field: Field, value: Any) -> list[str]:
             if not rule.condition(value):
                 errors.append(rule.error_message)
         except Exception as e:
-            errors.append(f"Validation error: {str(e)}")
+            errors.append(rule.error_message if field.encrypted else f"Validation error: {e}")
     return errors
 
 

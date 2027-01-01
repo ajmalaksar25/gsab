@@ -271,3 +271,11 @@ def test_schema_from_pydantic_real_model_when_installed():
     schema = Schema.from_pydantic(ApiUser, primary_key="id", unique=("name",))
     assert_pydantic_shape(schema)
     assert schema.get_field("name").unique is True
+
+
+def test_a_rule_that_raises_hides_only_encrypted_values():
+    rule = ValidationRule(int, "digits only")
+    plain = Field("pin", FieldType.STRING, validation_rules=[rule])
+    hidden = Field("pin", FieldType.STRING, validation_rules=[rule], encrypted=True)
+    assert "s3cret" in Schema("t", [plain]).validate({"pin": "s3cret"})[0]
+    assert Schema("t", [hidden]).validate({"pin": "s3cret"}) == ["digits only"]
