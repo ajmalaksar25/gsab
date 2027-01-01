@@ -8,6 +8,7 @@ from .resolver import (
     TOKEN_PATH,
     login,
     logout,
+    open_sheets,
     resolve_credentials,
     status,
 )
@@ -15,6 +16,7 @@ from .resolver import (
 __all__ = [
     "resolve_credentials",
     "login",
+    "open_sheets",
     "logout",
     "status",
     "DEFAULT_SCOPES",

@@ -43,7 +43,8 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ajmalaksar25/gsab"
+Homepage = "https://gsab.ajmalaksar.com"
+Documentation = "https://gsab.ajmalaksar.com/docs"
 Repository = "https://github.com/ajmalaksar25/gsab"
 Issues = "https://github.com/ajmalaksar25/gsab/issues"
 

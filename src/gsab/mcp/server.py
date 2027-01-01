@@ -1,31 +1,59 @@
 """GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
+import asyncio
+import os
+import sys
+from collections.abc import Sequence
+from concurrent.futures import Future
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
+from threading import Thread
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from ..auth import open_sheets
+from ..core._rows import select_tab_properties
 from ..core.connection import SheetConnection
 from ..core.policy import AccessPolicy
 from ..core.schema import Field, FieldType, Schema, _convert_string
 from ..core.sheet_manager import SheetManager
-from ..exceptions.custom_exceptions import ValidationError
+from ..exceptions.custom_exceptions import (
+    AuthError,
+    NotFoundError,
+    PermissionDeniedError,
+    PolicyError,
+    ValidationError,
+)
 from ..utils.errors import execute
+from ..utils.links import parse_sheet_link, sheet_url
+
+PICK_WAIT_SECONDS = 45
+PICK_KEEP_SECONDS = 300
 
 
 class _ServerState:
     def __init__(self, policy: AccessPolicy):
         self.policy = policy
         self.managers: dict[str, SheetManager] = {}
+        self.picks: dict[str | None, asyncio.Future[list[str]]] = {}
 
     async def attach(self, sheet_id: str) -> SheetManager:
         """Bind a SheetManager to a sheet; its text columns follow the live header."""
-        manager = self.managers.get(sheet_id)
-        if manager is None or sheet_id not in manager._created_ids:
+        sheet_id, gid = parse_sheet_link(sheet_id)
+        key = sheet_id if gid is None else sheet_url(sheet_id, gid)
+        created = self.created(sheet_id)
+        if not created:
             self.policy.ensure_sheet_allowed(sheet_id)
+        manager = self.managers.get(key)
         if manager is None:
-            manager = await self._bind(sheet_id)
+            manager = await self._bind(sheet_id, gid)
+            for known in self.managers.values():
+                if (known.sheet_id, known.schema.name) == (sheet_id, manager.schema.name):
+                    manager = known
+            if created:
+                manager._created_ids.add(sheet_id)
         await manager._refresh_headers()
         known = manager.schema
         names = list(dict.fromkeys(manager._headers))
@@ -38,10 +66,79 @@ class _ServerState:
             manager.schema = Schema(known.name, fields)
         elif not names and not known.fields:
             raise ValidationError(f"Sheet {sheet_id} has no header row to infer columns from.")
-        self.managers[sheet_id] = manager
+        self.managers[key] = manager
         return manager
 
-    async def _bind(self, sheet_id: str) -> SheetManager:
+    def created(self, sheet_id: str) -> bool:
+        return any(sheet_id in manager._created_ids for manager in self.managers.values())
+
+    async def open_sheet(self, link: str | None = None) -> dict[str, Any]:
+        """Get access to a sheet the user already has. Use it when a sheet is not found or
+        access is denied, or when they mention a sheet of theirs without a link.
+
+        Opens Google's own file window in the user's browser if GSAB has no access yet; the
+        user clicks the sheet there. Returns each sheet's id, title and tabs. Pass a tab's
+        ``url`` as ``sheet_id`` to the other tools to work in that tab.
+        """
+        sheet_id = parse_sheet_link(link)[0] if link else None
+        if sheet_id:
+            if not self.created(sheet_id):
+                self.policy.ensure_sheet_allowed(sheet_id)
+            conn = SheetConnection()
+            try:
+                sheets = [await conn.sheet_info(sheet_id)]
+            except (AuthError, NotFoundError, PermissionDeniedError):
+                pass
+            else:
+                self._use(conn)
+                return {"sheets": sheets}
+        elif self.policy.allowed_sheets == []:
+            raise PolicyError("This AccessPolicy allows no sheets (allowed_sheets is empty).")
+        ids = await self.pick(sheet_id)
+        if ids is None:
+            return {
+                "waiting": "Google's file window is open in the user's browser. Ask them to choose "
+                "the sheet there, then call open_sheet again with the same link. If no window "
+                "opened or they closed it, ask them to run "
+                f"`{' '.join(['gsab open', *filter(None, [sheet_id])])}` in a terminal and give "
+                "you the link it prints, then call open_sheet with that link."
+            }
+        conn = SheetConnection()
+        sheets = await conn._opened_info(ids)
+        self._use(conn)
+        return {"sheets": sheets}
+
+    def _use(self, conn: SheetConnection) -> None:
+        """Give sheets that are already in use the newest sign-in."""
+        for manager in self.managers.values():
+            manager.connection = conn
+            manager._drive_service = None
+
+    async def pick(self, sheet_id: str | None) -> list[str] | None:
+        picked = self.picks.get(sheet_id)
+        if picked is None:
+            choice: Future[list[str]] = Future()
+            picked = self.picks[sheet_id] = asyncio.wrap_future(choice)
+            picked.add_done_callback(lambda done: self._keep(sheet_id, done))
+            offered = sheet_id or self.policy.allowed_sheets
+            Thread(target=_choose, args=(choice, offered), daemon=True).start()
+        await asyncio.wait([picked], timeout=PICK_WAIT_SECONDS)
+        if not picked.done():
+            return None
+        self._forget(sheet_id, picked)
+        return picked.result()
+
+    def _keep(self, sheet_id: str | None, done: "asyncio.Future[list[str]]") -> None:
+        """Hold an answer for a while, in case the agent had stopped waiting for it."""
+        if not done.cancelled():
+            done.exception()
+        done.get_loop().call_later(PICK_KEEP_SECONDS, self._forget, sheet_id, done)
+
+    def _forget(self, sheet_id: str | None, done: "asyncio.Future[list[str]]") -> None:
+        if self.picks.get(sheet_id) is done:
+            del self.picks[sheet_id]
+
+    async def _bind(self, sheet_id: str, gid: int | None) -> SheetManager:
         conn = SheetConnection()
         await conn.connect()
         meta = await execute(
@@ -51,12 +148,15 @@ class _ServerState:
             budget=conn._reads,
             op="mcp_attach",
         )
-        tab = meta["sheets"][0]["properties"]["title"]
+        tab = select_tab_properties(meta["sheets"], None, sheet_id, gid=gid)["title"]
         return SheetManager(conn, Schema(tab, []), policy=self.policy, sheet_id=sheet_id)
 
 
-def _url(sheet_id: str) -> str:
-    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+def _choose(choice: "Future[list[str]]", offered: str | Sequence[str] | None) -> None:
+    try:
+        choice.set_result(open_sheets(offered, quiet=True))
+    except Exception as e:
+        choice.set_exception(e)
 
 
 def _stringify_row(row: dict[str, Any]) -> dict[str, str]:
@@ -86,7 +186,7 @@ def _make_tools(state: _ServerState) -> dict[str, tuple]:
         db = SheetManager(SheetConnection(), schema, policy=state.policy)
         sheet_id = await db.create_sheet(title)
         state.managers[sheet_id] = db
-        return {"sheet_id": sheet_id, "url": _url(sheet_id)}
+        return {"sheet_id": sheet_id, "url": sheet_url(sheet_id)}
 
     async def columns(sheet_id: str) -> list[str]:
         """List the column names (header row) of a sheet."""
@@ -157,7 +257,7 @@ def _make_tools(state: _ServerState) -> dict[str, tuple]:
         return {"url": url, "csv_url": db.csv_url, "role": state.policy.resolve_share_role(role)}
 
     return {
-        "read": (columns, read, query),
+        "read": (columns, read, query, state.open_sheet),
         "write": (create_sheet, insert, update, delete, upsert, share),
     }
 
@@ -181,10 +281,32 @@ def build_server(*, read_only: bool = False, policy: AccessPolicy | None = None)
 mcp = build_server()
 
 
+@contextmanager
+def _private_stdio():
+    """Keep programs started from here, such as a browser, away from the protocol's pipes."""
+    original = sys.stdin, sys.stdout
+    pipes = [os.dup(fd) for fd in (0, 1)]
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1):
+        os.dup2(nothing, fd)
+    os.close(nothing)
+    sys.stdin = os.fdopen(os.dup(pipes[0]), "r", encoding="utf-8")
+    sys.stdout = os.fdopen(os.dup(pipes[1]), "w", encoding="utf-8")
+    try:
+        yield
+    finally:
+        sys.stdin, sys.stdout = original
+        for fd, pipe in enumerate(pipes):
+            os.dup2(pipe, fd)
+            os.close(pipe)
+
+
 def main(read_only: bool = False, policy_path: str | None = None) -> None:
     """Run the GSAB MCP server over stdio, optionally under an AccessPolicy profile."""
     policy = AccessPolicy.load(policy_path) if policy_path else None
-    build_server(read_only=read_only, policy=policy).run()
+    server = build_server(read_only=read_only, policy=policy)
+    with _private_stdio():
+        server.run()
 
 
 if __name__ == "__main__":

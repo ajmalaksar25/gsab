@@ -6,8 +6,11 @@ import contextlib
 import json
 import os
 import tempfile
+import webbrowser
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
@@ -18,6 +21,8 @@ from requests.exceptions import RequestException
 
 from ..exceptions.custom_exceptions import AuthError
 from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
+from ..utils.links import parse_sheet_link
+from .browser import authorize
 
 DEFAULT_SCOPES = ("https://www.googleapis.com/auth/drive.file",)
 
@@ -31,6 +36,8 @@ ENV_CLIENT_SECRETS = "GSAB_CLIENT_SECRETS"
 
 CONFIG_DIR = Path(user_config_dir("gsab"))
 TOKEN_PATH = CONFIG_DIR / "token.json"
+PICKER_SECONDS = 600
+TOKEN_EXCHANGE_SECONDS = 60
 
 
 def _scopes(scopes: Sequence[str] | None) -> list:
@@ -120,7 +127,10 @@ def _save(creds: Credentials) -> None:
             return
         except Exception:
             pass
-    _write_private(TOKEN_PATH, data)
+    try:
+        _write_private(TOKEN_PATH, data)
+    except OSError as e:
+        raise AuthError(f"Could not save your sign-in: {e}. Check that you can write there.") from e
 
 
 def _read_token() -> str | None:
@@ -133,9 +143,10 @@ def _read_token() -> str | None:
                 return data
         except Exception:
             pass
-    if TOKEN_PATH.exists():
-        return TOKEN_PATH.read_text(encoding="utf-8")
-    return None
+    try:
+        return TOKEN_PATH.read_text(encoding="utf-8") if TOKEN_PATH.exists() else None
+    except OSError as e:
+        raise AuthError(f"Could not read your saved sign-in: {e}. Check the file's access.") from e
 
 
 def _scope_covers(granted: str, required: str) -> bool:
@@ -148,10 +159,13 @@ def _scope_covers(granted: str, required: str) -> bool:
     )
 
 
+def _scope_set(scopes: str | Sequence[str] | None) -> set[str]:
+    return set(scopes.split() if isinstance(scopes, str) else scopes or [])
+
+
 def _validate_cached_scopes(creds: Credentials, scopes: Sequence[str] | None) -> None:
     """Ensure a cached token really covers the scopes the caller is asking for."""
-    granted_value = getattr(creds, "scopes", None) or []
-    granted = set(granted_value.split()) if isinstance(granted_value, str) else set(granted_value)
+    granted = _scope_set(getattr(creds, "scopes", None))
     if not granted:
         return
     missing = [
@@ -203,7 +217,8 @@ def _load_cached(scopes: Sequence[str] | None) -> Credentials | None:
             raise GSABConnectionError(
                 f"Could not reach Google to refresh your session ({e}). Check your connection."
             ) from e
-        _save(creds)
+        if _cached_token_info().get("refresh_token") == token_info["refresh_token"]:
+            _save(creds)
     return creds if creds and creds.valid else None
 
 
@@ -251,7 +266,10 @@ def _load_client_config(path: str) -> dict:
     """Read an OAuth client-secrets JSON file, tolerating a UTF-8 BOM."""
     try:
         with open(path, encoding="utf-8-sig") as f:
-            return json.load(f)
+            config = json.load(f)
+        if not isinstance(config, dict):
+            raise ValueError("it is not a JSON object")
+        return config
     except (OSError, ValueError) as e:
         raise AuthError(
             f"Could not read OAuth client secrets at {path}: {e}. "
@@ -277,9 +295,137 @@ def login(
 ) -> Credentials:
     """Run the interactive browser sign-in and cache the token for reuse."""
     from google_auth_oauthlib.flow import InstalledAppFlow
-    from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 
-    secrets = _client_secrets(client_secrets)
+    config, bundled = _client_config(client_secrets)
+    creds = _run_in_browser(
+        _flow(InstalledAppFlow, config, _scopes(scopes)),
+        open_browser=not no_browser,
+    )
+    _save(creds)
+    if bundled:
+        _share_client_with_gsab_js(config)
+    return creds
+
+
+def open_sheets(
+    links: str | Sequence[str] | None = None, *, no_browser: bool = False, quiet: bool = False
+) -> list[str]:
+    """Let the user choose existing sheets in Google's file window; GSAB can then use them.
+
+    Args:
+        links: The sheets to offer, as one link or id or several. Without it, all of theirs.
+        no_browser: Print the address instead of opening a browser.
+        quiet: Print nothing, for callers that own stdout.
+
+    Returns:
+        The ids of the chosen sheets.
+
+    Raises:
+        AuthError: If nothing was chosen, or this sign-in does not choose sheets this way.
+    """
+    if isinstance(links, str):
+        links = [links] if links.strip() else []
+    offered = [parse_sheet_link(link)[0] for link in links or []]
+    service_account_path = _service_account_file()
+    if service_account_path:
+        email = _load_client_config(service_account_path).get("client_email", "its email address")
+        raise AuthError(
+            f"GSAB is using a service account. Share the sheet with {email} in Google Sheets "
+            "(the Share button), then use its link."
+        )
+    token = _cached_token_info()
+    if _is_full(token):
+        if offered:
+            return offered
+        raise AuthError(
+            "Your sign-in already reaches every sheet you can open. Use the sheet's link."
+        )
+    if not token and _try_adc(None):
+        raise AuthError(
+            "GSAB is using your gcloud sign-in, and Google's window cannot add sheets to it. "
+            "Run `gsab auth login` once, then open the sheet again. To stay with gcloud, "
+            "share the sheet with that account instead."
+        )
+    if token.get("client_id") and token.get("client_secret"):
+        config, bundled = _installed_client(token["client_id"], token["client_secret"]), False
+    else:
+        config, bundled = _client_config()
+    flow = _flow(_picker_flow(offered), config, list(DEFAULT_SCOPES))
+    options = {}
+    if offered:
+        options["file_ids"] = ",".join(offered)
+    if len(offered) != 1:
+        options["allow_multiple"] = "true"
+    creds = _run_in_browser(
+        flow,
+        open_browser=not no_browser,
+        quiet=quiet,
+        timeout_seconds=PICKER_SECONDS,
+        prompt="consent",
+        trigger_onepick="true",
+        mimetypes="application/vnd.google-apps.spreadsheet",
+        **options,
+    )
+    _save_picked(creds)
+    if bundled:
+        _share_client_with_gsab_js(config)
+    return flow.picked
+
+
+def _picker_flow(offered: list[str]):
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    class PickerFlow(InstalledAppFlow):
+        def fetch_token(self, **kwargs):
+            answer = parse_qs(urlsplit(kwargs["authorization_response"]).query)
+            self.picked = [one for one in answer.get("picked_file_ids", [""])[0].split(",") if one]
+            if "code" in answer and not self.picked:
+                raise AuthError("No sheet was chosen, so nothing changed. Run it again to choose.")
+            if offered and not set(self.picked) <= set(offered):
+                raise AuthError("A different sheet was chosen. Nothing was saved. Run it again.")
+            return super().fetch_token(**kwargs)
+
+    return PickerFlow
+
+
+def _save_picked(creds: Credentials) -> None:
+    """Save the sign-in, unless a better or a different one was made while the window was open."""
+    now = _cached_token_info()
+    if _is_full(now):
+        return
+    if now.get("client_id", creds.client_id) != creds.client_id:
+        raise AuthError(
+            "You signed in with another Google client while the window was open. "
+            "Run it again to choose the sheet with that one."
+        )
+    _save(creds)
+
+
+def _is_full(token: dict) -> bool:
+    return not _scope_set(FULL_SCOPES).isdisjoint(_scope_set(token.get("scopes")))
+
+
+def _cached_token_info() -> dict:
+    try:
+        info = json.loads(_read_token() or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _installed_client(client_id: str, client_secret: str) -> dict:
+    return {
+        "installed": {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    }
+
+
+def _client_config(explicit: str | None = None) -> tuple[dict, bool]:
+    secrets = _client_secrets(explicit)
     if not secrets:
         raise AuthError(
             "OAuth client secrets not found. Create a Desktop OAuth client in the "
@@ -289,15 +435,30 @@ def login(
             f"  • place it at {CONFIG_DIR / 'client_secret.json'}.\n"
             "Alternatively, skip this and use `gcloud auth application-default login`."
         )
+    return _load_client_config(secrets), secrets == _bundled_client_secret()
 
-    config = _load_client_config(secrets)
-    flow = InstalledAppFlow.from_client_config(config, _scopes(scopes))
+
+def _flow(kind, config: dict, scopes: list[str]):
     try:
-        creds = flow.run_local_server(
-            port=0,
-            open_browser=not no_browser,
-            success_message="You can close this tab. Your terminal shows the result.",
-        )
+        return kind.from_client_config(config, scopes, autogenerate_code_verifier=True)
+    except ValueError as e:
+        raise AuthError(
+            f"The OAuth client secrets are not usable: {e} "
+            "Download the JSON of a Desktop OAuth client again."
+        ) from e
+
+
+def _run_in_browser(flow, **options) -> Credentials:
+    from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
+
+    flow.fetch_token = partial(flow.fetch_token, timeout=TOKEN_EXCHANGE_SECONDS)
+    try:
+        return authorize(flow, **options)
+    except webbrowser.Error as e:
+        raise AuthError(
+            "No browser could be opened here. Run it again in a terminal with --no-browser "
+            "and open the printed address on this computer."
+        ) from e
     except AccessDeniedError as e:
         raise AuthError("Sign-in was cancelled in the browser. Nothing was saved.") from e
     except OAuth2Error as e:
@@ -307,10 +468,6 @@ def login(
             f"Could not reach Google to finish signing in ({e}). "
             "Check your connection and try again."
         ) from e
-    _save(creds)
-    if secrets == _bundled_client_secret():
-        _share_client_with_gsab_js(config)
-    return creds
 
 
 def status(scopes: Sequence[str] | None = None) -> dict:

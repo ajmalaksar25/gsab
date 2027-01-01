@@ -311,19 +311,20 @@ def build_record(
 
 
 def select_tab_properties(
-    sheets: list[dict[str, Any]], tab: str | int | None, sheet_id: str
+    sheets: list[dict[str, Any]], tab: str | int | None, sheet_id: str, *, gid: int | None = None
 ) -> dict[str, Any]:
-    """Select spreadsheet tab metadata by position, title, or the default first tab."""
+    """Select spreadsheet tab metadata by position, title, gid, or the default first tab."""
     properties = None
-    if tab is None:
+    if tab is None and gid is None:
         properties = sheets[0].get("properties", {})
     elif isinstance(tab, int) and not isinstance(tab, bool):
         if 0 <= tab < len(sheets):
             properties = sheets[tab].get("properties", {})
-    elif isinstance(tab, str):
+    elif tab is None or isinstance(tab, str):
+        key, wanted = ("sheetId", gid) if tab is None else ("title", tab)
         for sheet in sheets:
             candidate = sheet.get("properties", {})
-            if candidate.get("title") == tab:
+            if candidate.get(key) == wanted:
                 properties = candidate
                 break
     else:
@@ -332,7 +333,8 @@ def select_tab_properties(
         return properties
     available = ", ".join(str(sheet.get("properties", {}).get("title", "?")) for sheet in sheets)
     raise NotFoundError(
-        f"Tab {tab!r} not found in spreadsheet {sheet_id}. Available tabs: {available}."
+        f"Tab {gid if tab is None else tab!r} not found in spreadsheet {sheet_id}. "
+        f"Available tabs: {available}."
     )
 
 

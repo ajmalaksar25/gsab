@@ -7,7 +7,15 @@ from time import monotonic
 from googleapiclient.discovery import build
 
 from ..auth.resolver import DEFAULT_SCOPES, resolve_credentials
-from ..exceptions.custom_exceptions import ConnectionError, GSABError, ValidationError
+from ..exceptions.custom_exceptions import (
+    ConnectionError,
+    GSABError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
+from ..utils.errors import execute
+from ..utils.links import parse_sheet_link, sheet_url
 
 
 class _MinuteBudget:
@@ -104,6 +112,44 @@ class SheetConnection:
             raise
         except Exception as e:
             raise ConnectionError(f"Failed to connect to Google Sheets API: {e}") from e
+
+    async def sheet_info(self, sheet_id: str) -> dict:
+        """Return a spreadsheet's id, title, url and tabs, each tab with a link of its own.
+
+        ``sheet_id`` also takes the sheet's link.
+        """
+        sheet_id, _ = parse_sheet_link(sheet_id)
+        if not self.is_connected():
+            await self.connect()
+        meta = await execute(
+            self.service.spreadsheets().get(
+                spreadsheetId=sheet_id, fields="properties.title,sheets.properties(sheetId,title)"
+            ),
+            budget=self._reads,
+            op="sheet_info",
+        )
+        tabs = [tab["properties"] for tab in meta["sheets"]]
+        return {
+            "sheet_id": sheet_id,
+            "title": meta["properties"]["title"],
+            "url": sheet_url(sheet_id),
+            "tabs": [
+                {"title": tab["title"], "url": sheet_url(sheet_id, tab["sheetId"])} for tab in tabs
+            ],
+        }
+
+    async def _opened_info(self, sheet_ids: list[str]) -> list[dict]:
+        """Describe sheets the user has just chosen, for which choosing again is no remedy."""
+        opened = []
+        for sheet_id in sheet_ids:
+            try:
+                opened.append(await self.sheet_info(sheet_id))
+            except (NotFoundError, PermissionDeniedError) as e:
+                raise PermissionDeniedError(
+                    f"The Google account you signed in with cannot open sheet {sheet_id}. "
+                    "Ask the sheet's owner to share it with that account."
+                ) from e
+        return opened
 
     def authorized_session(self):
         """Return a persistent AuthorizedSession for gviz queries."""

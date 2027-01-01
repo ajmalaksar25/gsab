@@ -104,6 +104,7 @@ class _Spreadsheets:
     def create(self, *, body):
         sheet_id = f"memory-{next(self.conn._ids)}"
         tabs = self.conn._files[sheet_id] = {}
+        self.conn._titles[sheet_id] = body["properties"]["title"]
         replies = []
         for sheet in body["sheets"]:
             title = sheet["properties"]["title"]
@@ -116,7 +117,8 @@ class _Spreadsheets:
     def get(self, *, spreadsheetId, **_):
         tabs = self.conn._tabs(spreadsheetId)
         sheets = [{"properties": {"title": t, "sheetId": tab[0]}} for t, tab in tabs.items()]
-        return Request({"sheets": sheets})
+        title = self.conn._titles[spreadsheetId]
+        return Request({"properties": {"title": title}, "sheets": sheets})
 
     def batchUpdate(self, *, spreadsheetId, body):
         tabs = self.conn._tabs(spreadsheetId)
@@ -133,6 +135,9 @@ class _Spreadsheets:
                 span = request["deleteDimension"]["range"]
                 rows = next(rows for tab_id, rows in tabs.values() if tab_id == span["sheetId"])
                 del rows[span["startIndex"] : span["endIndex"]]
+            elif "updateSpreadsheetProperties" in request:
+                title = request["updateSpreadsheetProperties"]["properties"]["title"]
+                self.conn._titles[spreadsheetId] = title
             elif "addChart" in request:
                 reply = {"addChart": {"chart": {"chartId": next(self.conn._ids)}}}
             replies.append(reply)
@@ -191,6 +196,7 @@ class MemoryConnection(SheetConnection):
     def __init__(self):
         super().__init__()
         self._files: dict[str, dict[str, tuple[int, list[list[Any]]]]] = {}
+        self._titles: dict[str, str] = {}
         self._ids = itertools.count(1)
         self.service = _Service(self)
         self.drive_service = _Drive(self)
