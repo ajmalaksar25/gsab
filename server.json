@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ajmalaksar25/gsab",
+  "title": "GSAB Google Sheets",
+  "description": "Create, read, query and update Google Sheets rows from your agent. No Google Cloud project needed.",
+  "version": "0.14.3",
+  "websiteUrl": "https://gsab.ajmalaksar.com/ai-agents",
+  "repository": {
+    "url": "https://github.com/ajmalaksar25/gsab",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "gsab",
+      "version": "0.14.3",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        { "type": "named", "name": "--with", "value": "gsab[mcp]" }
+      ],
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "transport": { "type": "stdio" }
+    }
+  ]
+}
