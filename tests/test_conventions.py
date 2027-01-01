@@ -75,6 +75,23 @@ def test_changelog_has_an_entry_for_the_version():
     )
 
 
+def test_readme_quickstart_runs(monkeypatch, capsys):
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    quickstart = next(
+        code for code in re.findall(r"```python\n(.*?)```", readme, re.S) if "asyncio.run(" in code
+    )
+    monkeypatch.setattr(gsab, "SheetConnection", gsab.MemoryConnection)
+    exec(compile(quickstart, "README.md", "exec"), {})
+    assert "https://docs.google.com/spreadsheets/d/" in capsys.readouterr().out
+
+
+def test_readme_links_work_on_pypi():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"\]\(([^)\s]+)\)|(?:src|srcset|href)=\"([^\"]+)\"", readme)
+    relative = [link for pair in links for link in pair if link and not link.startswith("https://")]
+    assert not relative, f"PyPI can't open these README links; use full https:// URLs: {relative}"
+
+
 @pytest.mark.skipif(os.getenv("GITHUB_REF_TYPE") != "tag", reason="only a tag push can publish")
 def test_release_tag_matches_the_version():
     tag = os.environ["GITHUB_REF_NAME"]
