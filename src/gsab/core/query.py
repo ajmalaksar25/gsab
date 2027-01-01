@@ -183,6 +183,12 @@ class QueryBuilder:
             return format_gviz_literal(converted.isoformat())
         return format_gviz_literal(value)
 
+    def _refuse_encrypted(self, field: str) -> None:
+        if self._manager._field_map[field].encrypted:
+            raise ValidationError(
+                f"Google cannot filter or sort encrypted field '{field}'. Use read() instead."
+            )
+
     def where(self, field: str, op: str, value: Any = None) -> QueryBuilder:
         """Add an ANDed WHERE condition and return this builder."""
         self._manager.column(field)
@@ -190,6 +196,8 @@ class QueryBuilder:
             raise ValidationError(
                 f"Unknown query operator {op!r}. Use one of: {', '.join(sorted(self._OPERATORS))}."
             )
+        if op not in ("is_null", "is_not_null"):
+            self._refuse_encrypted(field)
         if op in ("is_null", "is_not_null"):
             if value is not None:
                 raise ValidationError(f"Operator {op} does not take a value.")
@@ -222,6 +230,7 @@ class QueryBuilder:
         if not isinstance(desc, bool):
             raise ValidationError("desc must be a boolean.")
         self._manager.column(field)
+        self._refuse_encrypted(field)
         self._order.append((field, desc))
         return self
 

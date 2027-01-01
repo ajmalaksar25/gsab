@@ -5,6 +5,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+### Fixed
+- **`select()` no longer gives wrong results for encrypted fields.** `where()` and `order_by()` compared the encrypted text at Google, so they returned nothing or sorted by chance. They now raise `ValidationError` and point to `read()`, as `gsab-js` does. `is_null` and `is_not_null` still work.
+- **`DuplicateKeyError` no longer shows the value of an encrypted field.** It names the field only, so the message is safe to log.
+
 ## [0.14.1] — 2027-01-01
 
 Fixes rows lost when inserts run at the same time.

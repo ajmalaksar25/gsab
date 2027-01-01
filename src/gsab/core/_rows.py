@@ -525,14 +525,18 @@ def _identity_key(value: Any) -> Any:
     return value
 
 
+def _shown(field: Field, value: Any) -> str:
+    return "the encrypted value" if field.encrypted else repr(value)
+
+
 def _duplicate_batch_error(field: Field, typed: Any, context: str) -> DuplicateKeyError:
     if context == "insert":
         return DuplicateKeyError(
-            f"Duplicate value for unique field '{field.name}': {typed!r} "
+            f"Duplicate value for unique field '{field.name}': {_shown(field, typed)} "
             "already exists. Use upsert() to insert-or-update, or change it."
         )
     return DuplicateKeyError(
-        f"Duplicate value for unique field '{field.name}': {typed!r} "
+        f"Duplicate value for unique field '{field.name}': {_shown(field, typed)} "
         "appears more than once in this batch."
     )
 
@@ -541,7 +545,9 @@ def _duplicate_conflict_error(field: Field, typed: Any, context: str) -> Duplica
     detail = "already exists."
     if context == "insert":
         detail += " Use upsert() to insert-or-update, or change it."
-    return DuplicateKeyError(f"Duplicate value for unique field '{field.name}': {typed!r} {detail}")
+    return DuplicateKeyError(
+        f"Duplicate value for unique field '{field.name}': {_shown(field, typed)} {detail}"
+    )
 
 
 def _check_field_assignments(

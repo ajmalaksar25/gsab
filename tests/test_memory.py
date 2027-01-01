@@ -101,6 +101,21 @@ async def test_server_side_queries_say_to_use_read():
         await db.query("SELECT A")
     with pytest.raises(ValidationError, match="read"):
         await db.select("id").where("id", "=", 1).run()
+    for ask in (lambda q: q.where("secret", "=", "x"), lambda q: q.order_by("secret")):
+        with pytest.raises(ValidationError, match="encrypted field 'secret'"):
+            ask(db.select("id"))
+    assert "is null" in db.select("id").where("secret", "is_null").to_sql().lower()
+
+
+async def test_duplicate_key_errors_hide_encrypted_values():
+    schema = Schema("t", [Field("code", FieldType.STRING, unique=True, encrypted=True)])
+    db = SheetManager(MemoryConnection(), schema, Fernet.generate_key())
+    await db.create_sheet("app")
+    await db.insert({"code": "s3cret"})
+    for rows in ([{"code": "s3cret"}], [{"code": "n3w"}, {"code": "n3w"}]):
+        with pytest.raises(DuplicateKeyError, match="'code': the encrypted value") as exc:
+            await db.bulk_insert(rows)
+        assert "s3cret" not in str(exc.value) and "n3w" not in str(exc.value)
 
 
 async def test_expect_checks_current_encrypted_values_without_printing_them():
