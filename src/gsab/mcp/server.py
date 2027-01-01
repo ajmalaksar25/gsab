@@ -48,6 +48,7 @@ class _ServerState:
             conn.service.spreadsheets().get(
                 spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)"
             ),
+            budget=conn._reads,
             op="mcp_attach",
         )
         tab = meta["sheets"][0]["properties"]["title"]
@@ -62,18 +63,27 @@ def _stringify_row(row: dict[str, Any]) -> dict[str, str]:
     return {k: ("" if v is None else _convert_string(v)) for k, v in row.items()}
 
 
+def _sheet_schema(columns: list[str], primary_key: str | None) -> Schema:
+    if primary_key is not None and primary_key not in columns:
+        raise ValidationError(
+            f"primary_key {primary_key!r} must be one of the columns: {', '.join(columns)}."
+        )
+    return Schema(
+        "data",
+        [
+            Field(name, FieldType.STRING, required=False, primary_key=name == primary_key)
+            for name in columns
+        ],
+    )
+
+
 def _make_tools(state: _ServerState) -> dict[str, tuple]:
     async def create_sheet(
         title: str, columns: list[str], primary_key: str | None = None
     ) -> dict[str, str]:
         """Create a new Google Sheet (one tab) with these columns; return its id and URL."""
-        fields = [
-            Field(c, FieldType.STRING, primary_key=True)
-            if c == primary_key
-            else Field(c, FieldType.STRING, required=False)
-            for c in columns
-        ]
-        db = SheetManager(SheetConnection(), Schema("data", fields), policy=state.policy)
+        schema = _sheet_schema(columns, primary_key)
+        db = SheetManager(SheetConnection(), schema, policy=state.policy)
         sheet_id = await db.create_sheet(title)
         state.managers[sheet_id] = db
         return {"sheet_id": sheet_id, "url": _url(sheet_id)}
@@ -100,22 +110,34 @@ def _make_tools(state: _ServerState) -> dict[str, tuple]:
         rows = await db.read(filters)
         return rows[:limit] if limit is not None else rows
 
-    async def update(sheet_id: str, filters: dict[str, Any], changes: dict[str, Any]) -> str:
+    async def update(
+        sheet_id: str,
+        filters: dict[str, Any],
+        changes: dict[str, Any],
+        expect: dict[str, Any] | None = None,
+    ) -> str:
         """Update rows matching ``filters``, applying ``changes``. Returns the count changed.
 
-        ``filters`` work as in ``read``, including ``$or``.
+        ``filters`` work as in ``read``, including ``$or``. Pass the values you last read
+        in ``expect`` to cancel the whole operation if any matching row differs.
         """
         db = await state.attach(sheet_id)
-        n = await db.update(filters, _stringify_row(changes))
+        n = await db.update(filters, _stringify_row(changes), expect=expect)
         return f"updated {n} row(s)"
 
-    async def delete(sheet_id: str, filters: dict[str, Any], confirm: bool = False) -> str:
+    async def delete(
+        sheet_id: str,
+        filters: dict[str, Any],
+        confirm: bool = False,
+        expect: dict[str, Any] | None = None,
+    ) -> str:
         """Delete rows matching filters; pass confirm=True when policy requires it.
 
-        ``filters`` work as in ``read``, including ``$or``.
+        ``filters`` work as in ``read``, including ``$or``. Pass the values you last read
+        in ``expect`` to cancel the whole operation if any matching row differs.
         """
         db = await state.attach(sheet_id)
-        n = await db.delete(filters, confirm=confirm)
+        n = await db.delete(filters, confirm=confirm, expect=expect)
         return f"Deleted {n} row(s) from '{db.schema.name}'. WARNING: permanent, cannot be undone."
 
     async def upsert(sheet_id: str, row: dict[str, Any], key: str | None = None) -> str:

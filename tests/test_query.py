@@ -1,9 +1,11 @@
 import re
 import threading
 from datetime import date, datetime
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from google.auth.exceptions import RefreshError, TransportError
+from requests import exceptions
 
 import gsab.core.query as query_module
 from gsab import QueryBuilder
@@ -283,3 +285,27 @@ def test_encode_row_preserves_native_types_and_inert_formula_text():
     row = db._encode_row({"id": 3, "name": "=cmd", "age": 20, "active": True})
     assert row[:4] == [3, "=cmd", 20, True]
     assert [type(value).__name__ for value in row[:4]] == ["int", "str", "int", "bool"]
+
+
+async def test_gviz_fails_immediately_on_certificate_errors(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(query_module.asyncio, "sleep", sleep)
+    error = exceptions.SSLError("verification failed for /gviz/tq?tq=SELECT+A+secret")
+    session = Mock()
+    session.get.side_effect = error
+    with pytest.raises(GSABConnectionError, match="certificate") as exc:
+        await query_module.run_gviz_query(None, "S", "SELECT A", session=session)
+    assert exc.value.__cause__ is error
+    assert "secret" not in str(exc.value)
+    session.get.assert_called_once()
+    sleep.assert_not_awaited()
+
+
+async def test_gviz_retries_a_dropped_connection():
+    session = Mock()
+    session.get.side_effect = [
+        exceptions.ConnectionError("dropped"),
+        GvizResponse(200, gviz_payload()),
+    ]
+    rows = await query_module.run_gviz_query(None, "S", "SELECT A", session=session, base_delay=0)
+    assert rows == [{"id": 1}] and session.get.call_count == 2

@@ -214,9 +214,12 @@ async def execute(
     retries: int = 5,
     base_delay: float = 0.5,
     idempotent: bool = True,
+    budget=None,
 ):
     """Run a Google API request, retrying transient errors with exponential backoff."""
     for attempt in range(retries + 1):
+        if budget is not None:
+            await budget.acquire()
         try:
             return await asyncio.to_thread(_execute_blocking, request)
         except HttpError as e:

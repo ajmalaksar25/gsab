@@ -12,7 +12,7 @@ description: >
 
 GSAB treats a Google Spreadsheet like a database: one tab = one table, a `Schema` gives
 it typed columns + validation, and an async `SheetManager` gives you CRUD plus server-side
-`query()` and native charts. Python 3.9+.
+`query()` and native charts. Python 3.10+.
 
 ## Setup
 
@@ -32,7 +32,7 @@ schema = Schema("users", [
     Field("id",    FieldType.INTEGER, primary_key=True),       # enforced unique key
     Field("name",  FieldType.STRING,  required=True, max_length=80),
     Field("plan",  FieldType.STRING,  default="free"),       # default => optional
-    Field("price", FieldType.FLOAT),
+    Field("price", FieldType.FLOAT, required=False),
 ])
 
 async def main():
@@ -49,8 +49,8 @@ async def main():
     rows = await db.read({"price": {"$gte": 5}})       # operators: $eq $ne $gt $gte $lt $lte $in $nin $contains $regex
     rows = await db.read({"$or": [{"plan": "pro"}, {"price": {"$gte": 5}}]})  # any of them
 
-    hits = await db.query("SELECT A, D WHERE D = 'team' ORDER BY A DESC")  # server-side (gviz); columns by letter
-    await db.update({"id": 1}, {"plan": "team"})       # returns rows changed
+    hits = await db.query("SELECT A, C WHERE C = 'team' ORDER BY A DESC")  # server-side (gviz); columns by letter
+    await db.update({"id": 1}, {"plan": "pro"}, expect={"plan": "team"})
     await db.delete({"plan": "free"})                  # returns rows deleted
 
     await db.chart(x="name", y="price", kind="COLUMN", title="Price by user")  # native in-sheet chart
@@ -60,9 +60,13 @@ asyncio.run(main())
 
 ## Rules of thumb
 
-- Every data method is `async` — `await` it (run inside `asyncio.run(...)`).
+- Await the manager's data methods inside an async function.
+- To join two `read()` results in Python, use `from gsab import join` and `join(orders, customers, on=("customer_id", "id"), how="left", suffix="_customer")` (Beta, API may change). This is synchronous. Match the key types in both schemas.
 - One `SheetManager` binds one `SheetConnection` + one `Schema` (one tab). `create_sheet(title)` makes a new spreadsheet; set `db.sheet_id` to use an existing one.
+- For bursts, share one `SheetConnection(reads_per_minute=60, writes_per_minute=60)` across managers (Beta, API may change). Each optional budget counts Sheets requests including retries. Leave room for other connections.
 - A `primary_key=True` (or `unique=True`) field is enforced: a duplicate `insert` raises `DuplicateKeyError`. Use `upsert(data)` / `bulk_upsert(records)` for idempotent insert-or-update keyed on the PK (read-check-write; concurrent inserts of the same new key can still race).
+- Unknown filter fields raise `ValidationError`, even inside `$or`. Check the listed field names. For MCP `create_sheet`, choose a `primary_key` from `columns` or omit it.
+- Pass the values you last read as `expect` to `update` or `delete` (also over MCP). If any matching row differs, `ConflictError` stops the whole write. Re-read before retrying. Sheets has no conditional write, so an edit after the check can still be missed.
 - Columns are matched by header name on every read and write, so people can reorder or add columns in the sheet.
 - Numbers/bools are stored in their real type, so server-side `query()` numeric filters work; strings stay inert text.
 - Field types: `STRING, INTEGER, FLOAT, BOOLEAN, DATE, DATETIME, JSON, ENCRYPTED`. Mark a field `encrypted=True` and pass `encryption_key=` to seal it.

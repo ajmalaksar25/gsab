@@ -8,7 +8,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from gsab import Field, FieldType, MemoryConnection, Schema, SheetManager
-from gsab.exceptions import DuplicateKeyError, NotFoundError, ValidationError
+from gsab.exceptions import ConflictError, DuplicateKeyError, NotFoundError, ValidationError
 
 
 @pytest.fixture(autouse=True)
@@ -101,3 +101,21 @@ async def test_server_side_queries_say_to_use_read():
         await db.query("SELECT A")
     with pytest.raises(ValidationError, match="read"):
         await db.select("id").where("id", "=", 1).run()
+
+
+async def test_expect_checks_current_encrypted_values_without_printing_them():
+    key = Fernet.generate_key().decode()
+    db = SheetManager(MemoryConnection(), users_schema(), key)
+    await db.create_sheet("app")
+    await db.insert({"id": 1, "secret": "old secret", "tags": {"n": 2}})
+    other = SheetManager(db.connection, users_schema(), key, sheet_id=db.sheet_id)
+    await other.update({"id": 1}, {"secret": "new secret"})
+    with pytest.raises(ConflictError) as exc:
+        await db.update({"id": 1}, {"score": 5}, expect={"secret": "old secret", "score": None})
+    assert exc.value.conflicts == [{"id": 1, "secret": "new secret", "score": None}]
+    assert "new secret" not in str(exc.value) and "old secret" not in str(exc.value)
+    assert (await db.get(1))["score"] is None
+    with pytest.raises(ConflictError):
+        await db.delete({"id": 1}, expect={"tags": {}})
+    assert await db.delete({"id": 1}, expect={"secret": "new secret", "tags": {"n": 2}}) == 1
+    assert await db.count() == 0

@@ -13,6 +13,7 @@ from googleapiclient.discovery import build
 
 from ..exceptions.custom_exceptions import (
     APIError,
+    ConflictError,
     EncryptionError,
     NotFoundError,
     QuotaExceededError,
@@ -33,6 +34,7 @@ from ._rows import (
     _quote_tab,
     build_record,
     cell_decoder,
+    comparable,
     encode_cell,
     filter_fields,
     grid_columns,
@@ -145,6 +147,7 @@ class SheetManager:
             self._spreadsheets().batchUpdate(
                 spreadsheetId=self.sheet_id, body={"requests": requests}
             ),
+            budget=self.connection._writes,
             op=op,
             idempotent=idempotent,
         )
@@ -155,6 +158,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id,
                 body={"valueInputOption": "RAW", "data": data},
             ),
+            budget=self.connection._writes,
             op=op,
         )
 
@@ -166,6 +170,7 @@ class SheetManager:
                 range=_quote_tab(self.schema.name) + cells,
                 **_READ_OPTIONS,
             ),
+            budget=self.connection._reads,
             op=op,
         )
         values = result.get("values") or []
@@ -200,6 +205,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id,
                 fields="sheets.properties(sheetId,title,gridProperties.columnCount)",
             ),
+            budget=self.connection._reads,
             op="metadata",
         )
         tab = select_tab_properties(meta["sheets"], self.schema.name, self.sheet_id)
@@ -219,6 +225,7 @@ class SheetManager:
                 valueInputOption="RAW",
                 body={"values": [names]},
             ),
+            budget=self.connection._writes,
             op="write_header",
         )
         self._headers = [*after, *names]
@@ -264,6 +271,7 @@ class SheetManager:
         }
         result = await execute(
             self._spreadsheets().create(body=spreadsheet),
+            budget=self.connection._writes,
             op="create_sheet",
             idempotent=False,
         )
@@ -343,6 +351,7 @@ class SheetManager:
             connection.service.spreadsheets().get(
                 spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)"
             ),
+            budget=connection._reads,
             op="from_sheet",
         )
         sheets = meta.get("sheets") or []
@@ -357,6 +366,7 @@ class SheetManager:
             connection.service.spreadsheets()
             .values()
             .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab_title)}!1:1", **_READ_OPTIONS),
+            budget=connection._reads,
             op="from_sheet",
         )
         headers = (result.get("values") or [[]])[0]
@@ -470,6 +480,7 @@ class SheetManager:
                 valueInputOption="RAW",
                 body={"values": lines},
             ),
+            budget=self.connection._writes,
             op="insert",
             idempotent=False,
         )
@@ -530,6 +541,8 @@ class SheetManager:
         sort_keys = normalize_sort_keys(sort, self._field_map)
         projection = normalize_projection(fields, self._field_map)
         self._require_sheet()
+        if filters:
+            self._ensure_known_fields(filter_fields(filters), "read filters")
         if limit == 0:
             records = []
         else:
@@ -575,6 +588,8 @@ class SheetManager:
 
     async def count(self, filters: dict[str, Any] | None = None) -> int:
         """Count rows matching the optional filters."""
+        if filters:
+            self._ensure_known_fields(filter_fields(filters), "count filters")
         _, rows = await self._scan(filters)
         count = sum(1 for _ in rows)
         self.policy.emit({"op": "count", "sheet_id": self.sheet_id, "count": count})
@@ -701,6 +716,7 @@ class SheetManager:
             self._spreadsheets().get(
                 spreadsheetId=self.sheet_id, fields="sheets.properties(sheetId,title)"
             ),
+            budget=self.connection._reads,
             op="metadata",
         )
         for sheet in meta["sheets"]:
@@ -737,28 +753,72 @@ class SheetManager:
                 f"Leave out blank conditions, or call {op}_all() to {op} every row on purpose."
             )
 
-    async def update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
-        """Update records matching the filters. Returns the number of rows updated."""
+    def _expect_fields(
+        self, filters: dict[str, Any], expect: dict[str, Any] | None
+    ) -> tuple[str, ...]:
+        """Fields needed to compare values and identify conflicting rows."""
+        if expect is None:
+            return ()
+        if not expect:
+            raise ValidationError("expect must name at least one field to check.")
+        self._ensure_known_fields(expect, "expect")
+        key = self.schema.primary_key
+        return (key, *expect) if key else (*filter_fields(filters), *expect)
+
+    def _check_expect(
+        self, rows: Iterable[dict[str, Any]], expect: dict[str, Any], fields: tuple[str, ...]
+    ) -> None:
+        checks = []
+        for name, value in expect.items():
+            field = self.schema.get_field(name)
+            checks.append((name, field, comparable(self.schema, field, value)))
+        conflicts = [
+            {name: row.get(name) for name in fields}
+            for row in rows
+            if any(comparable(self.schema, f, row.get(n)) != value for n, f, value in checks)
+        ]
+        if conflicts:
+            raise ConflictError(conflicts)
+
+    async def update(
+        self,
+        filters: dict[str, Any],
+        updates: dict[str, Any],
+        *,
+        expect: dict[str, Any] | None = None,
+    ) -> int:
+        """Update matching rows and return the number updated.
+
+        Pass the values you last read in ``expect``. If any match differs, raise
+        ConflictError before writing. Edits after the check can still race the write.
+        """
         self._require_condition(filters, "update")
-        return await self._update(filters, updates)
+        return await self._update(filters, updates, expect)
 
     async def update_all(self, updates: dict[str, Any]) -> int:
         """Update every row. Returns the number of rows updated."""
         return await self._update({}, updates)
 
-    async def _update(self, filters: dict[str, Any], updates: dict[str, Any]) -> int:
+    async def _update(
+        self, filters: dict[str, Any], updates: dict[str, Any], expect: dict[str, Any] | None = None
+    ) -> int:
         self._require_sheet()
         self.policy.ensure_writable("update")
-        self._ensure_known_fields(filter_fields(filters), "update filters")
+        fields = set(filter_fields(filters))
+        self._ensure_known_fields(fields, "update filters")
         self._ensure_known_fields(updates, "update")
         self._validate_supplied_fields(updates, reject_required_empty=True)
-        written_unique = {f.name for f in self.schema.unique_fields if f.name in updates}
-        rows = await self._read_indexed(fields={*filter_fields(filters), *written_unique})
+        fields.update(f.name for f in self.schema.unique_fields if f.name in updates)
+        checked = self._expect_fields(filters, expect)
+        fields.update(checked)
+        rows = await self._read_indexed(fields=fields)
         typed = typed_filters(self.schema, filters)
         targets = tuple(index for index, row in rows.items() if matches_filters(row, typed))
         if not targets:
             logger.info("No rows found matching the filters")
             return 0
+        if expect is not None:
+            self._check_expect((rows[i] for i in targets), expect, checked)
         planned_updates = materialize_unique_defaults(self.schema, updates)
         validate_final_uniqueness(self.schema, rows, [PlannedWrite(planned_updates, targets)])
 
@@ -853,27 +913,42 @@ class SheetManager:
                 to_append.append(self._encode_row(materialized))
         return to_append, changes, writes
 
-    async def delete(self, filters: dict[str, Any], *, confirm: bool = False) -> int:
-        """Delete rows matching the filters. Returns the number of rows deleted."""
+    async def delete(
+        self,
+        filters: dict[str, Any],
+        *,
+        confirm: bool = False,
+        expect: dict[str, Any] | None = None,
+    ) -> int:
+        """Delete matching rows and return the number deleted.
+
+        Pass the values you last read in ``expect``. If any match differs, raise
+        ConflictError before deleting. Edits after the check can still race the delete.
+        """
         self._require_condition(filters, "delete")
-        return await self._delete(filters, confirm)
+        return await self._delete(filters, confirm, expect)
 
     async def delete_all(self, *, confirm: bool = False) -> int:
         """Delete every row, keeping the header. Returns the number of rows deleted."""
         return await self._delete({}, confirm)
 
-    async def _delete(self, filters: dict[str, Any], confirm: bool) -> int:
+    async def _delete(
+        self, filters: dict[str, Any], confirm: bool, expect: dict[str, Any] | None = None
+    ) -> int:
         self._require_sheet()
         self.policy.ensure_writable("delete")
         self.policy.ensure_destructive_ok("delete", confirm)
         self._ensure_known_fields(filter_fields(filters), "delete filters")
-        indices = list(await self._read_indexed(filters))
-        if not indices:
+        checked = self._expect_fields(filters, expect)
+        rows = await self._read_indexed(filters, checked)
+        if not rows:
             return 0
+        if expect is not None:
+            self._check_expect(rows.values(), expect, checked)
 
         sheet_id = await self._tab_id(refresh=True)
         ranges: list[list[int]] = []
-        for i in indices:
+        for i in rows:
             if ranges and ranges[-1][1] == i:
                 ranges[-1][1] = i + 1
             else:
@@ -897,8 +972,8 @@ class SheetManager:
             spare = {"sheetId": sheet_id, "dimension": "ROWS", "length": 1}
             requests.insert(0, {"appendDimension": spare})
         await self._batch_update(requests, op="delete", idempotent=False)
-        self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(indices)})
-        return len(indices)
+        self.policy.emit({"op": "delete", "sheet_id": self.sheet_id, "count": len(rows)})
+        return len(rows)
 
     async def _whole_tab_extent(self) -> tuple:
         """Return ``(sheetId, row_count)`` where row_count includes the header row."""
@@ -1054,6 +1129,7 @@ class SheetManager:
             self._values().clear(
                 spreadsheetId=sheet_id, range=f"{_quote_tab(self.schema.name)}!A2:{last}"
             ),
+            budget=self.connection._writes,
             op="clear",
         )
         logger.info("Cleared sheet contents: %s", sheet_id)

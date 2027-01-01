@@ -36,6 +36,21 @@ class DuplicateKeyError(GSABError):
     """A write would create a duplicate value in a `unique` / `primary_key` field."""
 
 
+class ConflictError(GSABError):
+    """A matched row differs from ``expect``. No rows were changed.
+
+    ``conflicts`` holds each differing row's current checked values and its primary
+    key (or filter fields if there is no key). Values may include decrypted data.
+    """
+
+    def __init__(self, conflicts: list[dict]):
+        self.conflicts = conflicts
+        super().__init__(
+            f"Edit conflict in {len(conflicts)} row(s). Nothing was written. "
+            "Re-read the matching rows and try again."
+        )
+
+
 class EncryptionError(GSABError):
     """An encryption or decryption operation failed."""
 
