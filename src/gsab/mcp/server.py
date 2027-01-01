@@ -48,6 +48,7 @@ class _ServerState:
             conn.service.spreadsheets().get(
                 spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)"
             ),
+            budget=conn._reads,
             op="mcp_attach",
         )
         tab = meta["sheets"][0]["properties"]["title"]

@@ -145,6 +145,7 @@ class SheetManager:
             self._spreadsheets().batchUpdate(
                 spreadsheetId=self.sheet_id, body={"requests": requests}
             ),
+            budget=self.connection._writes,
             op=op,
             idempotent=idempotent,
         )
@@ -155,6 +156,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id,
                 body={"valueInputOption": "RAW", "data": data},
             ),
+            budget=self.connection._writes,
             op=op,
         )
 
@@ -166,6 +168,7 @@ class SheetManager:
                 range=_quote_tab(self.schema.name) + cells,
                 **_READ_OPTIONS,
             ),
+            budget=self.connection._reads,
             op=op,
         )
         values = result.get("values") or []
@@ -200,6 +203,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id,
                 fields="sheets.properties(sheetId,title,gridProperties.columnCount)",
             ),
+            budget=self.connection._reads,
             op="metadata",
         )
         tab = select_tab_properties(meta["sheets"], self.schema.name, self.sheet_id)
@@ -219,6 +223,7 @@ class SheetManager:
                 valueInputOption="RAW",
                 body={"values": [names]},
             ),
+            budget=self.connection._writes,
             op="write_header",
         )
         self._headers = [*after, *names]
@@ -264,6 +269,7 @@ class SheetManager:
         }
         result = await execute(
             self._spreadsheets().create(body=spreadsheet),
+            budget=self.connection._writes,
             op="create_sheet",
             idempotent=False,
         )
@@ -343,6 +349,7 @@ class SheetManager:
             connection.service.spreadsheets().get(
                 spreadsheetId=sheet_id, fields="sheets.properties(sheetId,title)"
             ),
+            budget=connection._reads,
             op="from_sheet",
         )
         sheets = meta.get("sheets") or []
@@ -357,6 +364,7 @@ class SheetManager:
             connection.service.spreadsheets()
             .values()
             .get(spreadsheetId=sheet_id, range=f"{_quote_tab(tab_title)}!1:1", **_READ_OPTIONS),
+            budget=connection._reads,
             op="from_sheet",
         )
         headers = (result.get("values") or [[]])[0]
@@ -470,6 +478,7 @@ class SheetManager:
                 valueInputOption="RAW",
                 body={"values": lines},
             ),
+            budget=self.connection._writes,
             op="insert",
             idempotent=False,
         )
@@ -701,6 +710,7 @@ class SheetManager:
             self._spreadsheets().get(
                 spreadsheetId=self.sheet_id, fields="sheets.properties(sheetId,title)"
             ),
+            budget=self.connection._reads,
             op="metadata",
         )
         for sheet in meta["sheets"]:
@@ -1054,6 +1064,7 @@ class SheetManager:
             self._values().clear(
                 spreadsheetId=sheet_id, range=f"{_quote_tab(self.schema.name)}!A2:{last}"
             ),
+            budget=self.connection._writes,
             op="clear",
         )
         logger.info("Cleared sheet contents: %s", sheet_id)

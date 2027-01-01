@@ -55,6 +55,24 @@ assert await db.count({"plan": "pro"}) == 1
 - **MCP server** — `gsab mcp` lets any MCP client (Claude, Codex, Cursor, Zed, …) use your Google Sheet as a database directly: create, insert, read, query, upsert, share. `--read-only` and `--policy` apply access controls. `pip install "gsab[mcp]"`.
 - **Secure tokens** — stored in your OS keychain (keyring), with a 0600-file fallback.
 
+## Share a request budget (Beta)
+
+[Google Sheets API quotas](https://developers.google.com/workspace/sheets/api/limits) are separate for reads and writes. Each defaults to 60 requests per minute per user per project and 300 per minute per project.
+
+```python
+from gsab import SheetConnection, SheetManager
+
+conn = SheetConnection(reads_per_minute=60, writes_per_minute=60)
+orders = SheetManager(conn, orders_schema, sheet_id=orders_id)
+customers = SheetManager(conn, customers_schema, sheet_id=customers_id)
+```
+
+Managers on the same connection can use the whole budget at once. When the last 60 seconds are full, requests wait in order until a slot opens. Set either budget to a positive integer. Omitted budgets are off.
+
+Each Sheets API attempt counts, including retries. A batch counts once. An insert also reads headers or checks keys. Metadata and header reads count, including the header lookup in `select().run()`. The [Visualization query](https://developers.google.com/chart/interactive/docs/spreadsheets) itself and [Drive calls](https://developers.google.com/workspace/drive/api/guides/quotas) such as sharing are outside these budgets.
+
+Other connections and processes can still use the same Google quota. Leave room for them. GSAB still retries rate limits with backoff.
+
 ## Sheets consistency limits
 
 Parallel appends all land, and cell-targeted updates to different fields of the same row do not clobber each other. But Sheets has no transactions or row locking: `update()` and `delete()` use physical row positions captured during a read, so if another writer inserts rows above or runs a concurrent `delete()` first, the intended row's physical row index shifts. Serialize writers that mutate the same tab, or re-read and retry after structural edits.
@@ -63,7 +81,9 @@ Parallel appends all land, and cell-targeted updates to different fields of the 
 
 **Shipped (v0.13.0):** `$or` filters · in-memory connection for tests · auth + CLI · schemas, validation & encryption · async CRUD · upsert + enforced primary keys · type-correct server-side query · **reactive `watch()` (Experimental)** · public sharing (reader/commenter/writer) · **MCP server** (`gsab mcp`, with `--read-only` / `--policy`) · **access control (`AccessPolicy`)** · **access-control TUI** (`gsab tui`, Experimental) · pandas bridge + bulk insert · native in-sheet charts · LLM-friendly errors + retry/backoff · installable agent skills · scaffolding & CSV import · keychain storage · security CI (bandit + pip-audit).
 
-**Coming next:** rate-aware batching · improved/pipe-friendly CLI · one-click hosted sign-in.
+**Unreleased (Beta, API may change):** shared request budgets.
+
+**Coming next:** automatic batching · improved/pipe-friendly CLI · one-click hosted sign-in.
 
 Full roadmap with per-feature stability (and what's deliberately out of scope) → [ROADMAP.md](ROADMAP.md). Live summary → [gsab.ajmalaksar.com/#roadmap](https://gsab.ajmalaksar.com/#roadmap).
 

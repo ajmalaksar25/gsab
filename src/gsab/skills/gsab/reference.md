@@ -16,7 +16,10 @@ Async unless noted. Import from `gsab`.
 
 ## Connection
 
-- `SheetConnection(credentials_path=None, *, credentials=None, service_account_file=None, scopes=None, interactive=False)`
+- `SheetConnection(credentials_path=None, *, credentials=None, service_account_file=None, scopes=None, interactive=False, reads_per_minute=None, writes_per_minute=None)`
+  - **Shared budgets (Beta, API may change).** Set either to a positive integer. Each defaults to off. Managers on this connection run immediately until that many attempts fall in the last 60 seconds, then wait in order for a slot. Retries count. A batch is one request.
+  - [Sheets API limits](https://developers.google.com/workspace/sheets/api/limits) default to 60 reads and 60 writes per minute per user per project, 300 of each per project. Other connections and processes share Google's quota but have independent budgets.
+  - Reads include metadata, key checks and headers, even before writes or `select().run()`. Drive calls and the gviz request in `query()` are outside both budgets.
   - `await connect()` — resolve credentials + build the client (called lazily by SheetManager).
   - `is_connected() -> bool`
   - Credential resolution order: explicit service account → cached `gsab auth login` token → gcloud ADC → (interactive browser).

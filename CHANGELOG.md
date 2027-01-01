@@ -3,7 +3,10 @@
 All notable changes to GSAB are documented here. This project follows [Semantic Versioning](https://semver.org).
 Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatically.
 
-## [Unreleased]
+## Unreleased
+
+### Added
+- **Shared request budgets (Beta).** Set `reads_per_minute` or `writes_per_minute` on `SheetConnection` to queue Sheets API attempts across its managers. Both are off by default.
 
 ## [0.13.0] — 2026-12-31
 
