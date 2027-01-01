@@ -26,6 +26,8 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - Google's one-time sign-in code stays out of the log. A program that logs at INFO level wrote it to stderr.
 - A broken client-secrets file, or a sign-in file that can't be read or written, gives a clear message instead of a Python traceback.
 - A sign-in on a computer without a browser says to use `--no-browser` instead of ending in a Python traceback.
+- **`gsab tui` needs Textual 8 or newer, and now says so.** With an older one it stopped with an error while opening.
+- Square brackets in a sheet id, a link or a profile path no longer close `gsab tui`.
 - **Bar and combo charts work.** Google refused every `chart(kind="BAR")` and `chart(kind="COMBO")`. A combo chart draws its first `y` field as columns and the others as lines.
 - **`gsab auth login`.** Pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
 - MCP `create_sheet` rejects a `primary_key` missing from `columns` before creating a spreadsheet.

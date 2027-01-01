@@ -6,6 +6,7 @@ import contextlib
 from dataclasses import fields
 from typing import Any
 
+from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -99,7 +100,9 @@ class PolicyConsole(App):
                 with Horizontal(classes="row"):
                     yield Input(placeholder="spreadsheet id or link", id="new_sheet")
                     yield Button("Add", id="add_sheet", variant="primary")
-                yield ListView(*[ListItem(Label(s)) for s in self._sheets], id="allowlist")
+                yield ListView(
+                    *[ListItem(Label(s, markup=False)) for s in self._sheets], id="allowlist"
+                )
                 yield Button("Remove selected", id="remove_sheet")
 
                 yield Label("Profile", classes="h")
@@ -154,7 +157,7 @@ class PolicyConsole(App):
     @on(ActivityLogged)
     def _write_feed(self, msg: ActivityLogged) -> None:
         mark = "[red]✗ blocked[/red]" if msg.blocked else "[green]✓[/green]"
-        self.query_one("#feed", RichLog).write(f"{mark} {msg.line}")
+        self.query_one("#feed", RichLog).write(Text.from_markup(f"{mark} ").append(msg.line))
 
     def _log(self, line: str) -> None:
         self.query_one("#feed", RichLog).write(line)
@@ -193,7 +196,7 @@ class PolicyConsole(App):
         lv = self.query_one("#allowlist", ListView)
         lv.clear()
         for s in self._sheets:
-            lv.append(ListItem(Label(s)))
+            lv.append(ListItem(Label(s, markup=False)))
 
     @on(Button.Pressed, "#add_sheet")
     def _add_sheet(self) -> None:
@@ -201,7 +204,7 @@ class PolicyConsole(App):
         try:
             sid, _ = parse_sheet_link(box.value)
         except ValidationError as e:
-            self.notify(str(e), severity="error")
+            self.notify(str(e), severity="error", markup=False)
             return
         if not sid or sid in self._sheets:
             box.value = ""
@@ -229,9 +232,9 @@ class PolicyConsole(App):
             self._sync_allowlist()
             self.policy.save(path)
             self.policy_path = path
-            self.notify(f"saved policy → {path}")
+            self.notify(f"saved policy → {path}", markup=False)
         except OSError as e:
-            self.notify(f"could not save: {e}", severity="error")
+            self.notify(f"could not save: {e}", severity="error", markup=False)
 
     @on(Button.Pressed, "#load")
     def _load(self) -> None:
@@ -239,7 +242,7 @@ class PolicyConsole(App):
         try:
             loaded = AccessPolicy.load(path)
         except (OSError, ValueError, GSABError) as e:
-            self.notify(f"could not load {path}: {e}", severity="error")
+            self.notify(f"could not load {path}: {e}", severity="error", markup=False)
             return
         for field in fields(loaded):
             if field.name == "on_activity":
@@ -250,7 +253,7 @@ class PolicyConsole(App):
         self.policy_path = path
         self._sheets = list(self.policy.allowed_sheets or [])
         self._refresh_from_policy()
-        self.notify(f"loaded policy ← {path}")
+        self.notify(f"loaded policy ← {path}", markup=False)
 
     def _refresh_from_policy(self) -> None:
         p = self.policy
@@ -273,15 +276,15 @@ class PolicyConsole(App):
             allowed, detail = probe(self.policy, op, sheet_id, confirm=confirm, share_role=role)
         except GSABError as e:
             self.post_message(ActivityLogged(f"{op} {sheet_id or ''} — {e}", blocked=True))
-            self.notify(str(e), severity="error")
+            self.notify(str(e), severity="error", markup=False)
             return
         if allowed:
             event_role = self.policy.resolve_share_role(role) if op == "share" else role
             self.policy.emit(event_for(op, sheet_id, event_role))
-            self.notify(detail)
+            self.notify(detail, markup=False)
         else:
             self.post_message(ActivityLogged(f"{op} {sheet_id or ''} — {detail}", blocked=True))
-            self.notify(detail, severity="error")
+            self.notify(detail, severity="error", markup=False)
 
 
 def run(policy_path: str | None = None) -> None:

@@ -147,3 +147,41 @@ async def test_app_probe_edit_persist_and_alias_profile(tmp_path):
         await pilot.click("#check")
         await pilot.pause()
         assert aliased.is_running
+
+
+@pytest.mark.parametrize("typed", ["[/x]", "[red]S", "a[b", "\\[Q1]", "[:rocket:]"])
+async def test_brackets_are_shown_as_typed(typed):
+    pytest.importorskip("textual")
+    from textual.widgets import Button, Input, RichLog, Switch
+
+    from gsab.tui.app import PolicyConsole
+
+    app = PolicyConsole()
+    refused_as_a_link = "/" in typed
+    added = [] if refused_as_a_link else [typed]
+
+    def shown():
+        return {
+            "policy": app.policy.allowed_sheets == added,
+            "list": [str(one.render()) for one in app.query("#allowlist Label")] == added,
+            "feed": any(typed in line.text for line in app.query_one("#feed", RichLog).lines),
+            "notice": any(
+                f"could not load {typed}" in str(toast.render())
+                for toast in app.screen.query("Toast")
+            ),
+        }
+
+    async with app.run_test(size=(160, 60), notifications=True) as pilot:
+        app.query_one("#allowlist_enabled", Switch).value = True
+        for button, box in (
+            ("#add_sheet", "#new_sheet"),
+            ("#check", "#probe_sheet"),
+            ("#load", "#profile_path"),
+        ):
+            app.query_one(box, Input).value = typed
+            app.query_one(button, Button).press()
+        for _ in range(200):
+            if all(shown().values()):
+                break
+            await pilot.pause(0.05)
+        assert all(shown().values()), shown()
