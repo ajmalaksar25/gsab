@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from gsab import Field, FieldType, Schema, ValidationRule
+from gsab.core._rows import encode_cell
 from gsab.exceptions import ValidationError
 
 
@@ -282,14 +283,28 @@ def test_a_rule_that_raises_hides_only_encrypted_values():
     assert Schema("t", [hidden]).validate({"pin": "s3cret"}) == ["digits only"]
 
 
-def test_a_default_factory_that_raises_hides_only_encrypted_values():
+class Broken:
+    def __str__(self):
+        raise ValueError("s3cret")
+
+    def __deepcopy__(self, memo):
+        raise ValueError("s3cret")
+
+
+@pytest.mark.parametrize(
+    "options, value",
+    [
+        ({"default_factory": lambda: int("s3cret")}, None),
+        ({"default": Broken()}, None),
+        ({}, {"pin": Broken()}),
+    ],
+)
+def test_a_value_that_cannot_be_built_or_stored_is_hidden_only_when_encrypted(options, value):
     def shown(encrypted):
-        field = Field(
-            "pin", FieldType.STRING, default_factory=lambda: int("s3cret"), encrypted=encrypted
-        )
-        with pytest.raises(ValidationError, match="default for field 'pin'") as caught:
-            field.resolve_default()
+        field = Field("pin", FieldType.JSON, encrypted=encrypted, **options)
+        with pytest.raises(ValidationError, match="field 'pin'") as caught:
+            encode_cell(Schema("t", [field]), None, field, value)
         return "".join(traceback.format_exception(caught.type, caught.value, caught.tb))
 
-    assert "invalid literal for int() with base 10: 's3cret'" in shown(False)
-    assert "invalid literal" not in shown(True)
+    assert "ValueError" in shown(False) and "s3cret" in shown(False)
+    assert "ValueError" not in shown(True)

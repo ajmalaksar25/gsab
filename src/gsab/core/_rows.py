@@ -17,7 +17,7 @@ from ..exceptions.custom_exceptions import (
     NotFoundError,
     ValidationError,
 )
-from .schema import _CONVERTERS, Field, FieldType, Schema, invalid_value
+from .schema import _CONVERTERS, Field, FieldType, Schema, invalid_value, raise_hiding_secret
 
 
 def _col_letter(idx: int) -> str:
@@ -163,12 +163,19 @@ def typed_filters(schema: Schema, filters: dict[str, Any] | None) -> dict[str, A
     return typed
 
 
+def _to_json(field: Field, value: Any, sort_keys: bool = False) -> str:
+    try:
+        return json.dumps(value, sort_keys=sort_keys, default=str)
+    except Exception as e:
+        raise_hiding_secret(field, "JSON cannot hold the value of", e)
+
+
 def comparable(schema: Schema, field: Field, value: Any) -> Any:
     """A form of ``value`` that is equal for two cells only when they hold the same thing."""
     if value is None:
         return None
     if field.field_type == FieldType.JSON:
-        return json.dumps(value, sort_keys=True, default=str)
+        return _to_json(field, value, sort_keys=True)
     if value == "":
         return None
     return _typed_operand(schema, field, "$eq", value)
@@ -197,7 +204,7 @@ def encode_cell(schema: Schema, encryptor, field: Field, value: Any) -> Any:
         return ""
     value = schema._convert_value(value, field)
     if field.field_type == FieldType.JSON:
-        value = json.dumps(value, default=str)
+        value = _to_json(field, value)
     if isinstance(value, (date, datetime)):
         value = value.isoformat()
     if field.encrypted:

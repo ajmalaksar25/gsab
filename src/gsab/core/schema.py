@@ -9,6 +9,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import (
     Any,
+    NoReturn,
     Union,
     get_args,
     get_origin,
@@ -99,15 +100,12 @@ class Field:
 
     def resolve_default(self) -> Any:
         """Return a fresh default value for one record (invoking default_factory per row)."""
-        if self.default_factory is not None:
-            try:
+        try:
+            if self.default_factory is not None:
                 return self.default_factory()
-            except Exception as e:
-                message = f"Could not build the default for field '{self.name}'"
-                if self.encrypted:
-                    raise ValidationError(f"{message}.") from None
-                raise ValidationError(f"{message}: {e}") from e
-        return copy.deepcopy(self.default)
+            return copy.deepcopy(self.default)
+        except Exception as e:
+            raise_hiding_secret(self, "Could not build the default for", e)
 
     def _add_default_validations(self):
         if self.min_length is not None:
@@ -383,6 +381,14 @@ def _convert_integer(value: Any) -> int:
     if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
         return int(value.strip())
     raise ValueError("invalid integer")
+
+
+def raise_hiding_secret(field: Field, problem: str, error: Exception) -> NoReturn:
+    """Raise ``ValidationError``, leaving out the original error when the field is encrypted."""
+    message = f"{problem} field '{field.name}'"
+    if field.encrypted:
+        raise ValidationError(f"{message}.") from None
+    raise ValidationError(f"{message}: {error}") from error
 
 
 def invalid_value(field: Field, value: Any) -> str:
