@@ -5,6 +5,9 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+### Fixed
+- **Inserts sent at the same time could overwrite each other.** `insert()`, `bulk_insert()` and the insert half of `upsert()` wrote to the row after the table Google found, so parallel writers could pick the same one. The lost row raised no error. GSAB now asks Google to insert new rows for each write, as `gsab-js` already does. Inserting rows moves anything beside or below the table, and a new row can take the style of the row above it, even a bold header.
+
 ## [0.14.0] — 2027-01-01
 
 Use sheets you already have by choosing them in Google's own window, edit-conflict checks, and fixes for sign-in, charts and the settings screen.

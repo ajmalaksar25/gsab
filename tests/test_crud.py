@@ -240,6 +240,13 @@ async def test_insert_appends_typed_rows_defaults_and_rejects_duplicate_keys():
     assert len(conn.appended) == 1
 
 
+async def test_appends_insert_rows_so_parallel_writers_keep_every_row():
+    db, conn = manager([["id"]], Schema("t", [Field("id", FieldType.INTEGER, primary_key=True)]))
+    await db.insert({"id": 1})
+    await db.upsert({"id": 2})
+    assert conn.insert_options == ["INSERT_ROWS", "INSERT_ROWS"]
+
+
 async def test_insert_serializes_json_and_encrypts_flagged_values():
     key = Fernet.generate_key().decode()
     schema = Schema(

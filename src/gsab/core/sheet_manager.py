@@ -485,6 +485,7 @@ class SheetManager:
                 spreadsheetId=self.sheet_id,
                 range=f"{_quote_tab(self.schema.name)}!A:A",
                 valueInputOption="RAW",
+                insertDataOption="INSERT_ROWS",
                 body={"values": lines},
             ),
             budget=self.connection._writes,

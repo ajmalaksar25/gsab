@@ -68,8 +68,8 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
 
 ### Concurrency & consistency model (Stable knowledge — verified on real sheets)
 
-- **Parallel writes don't get lost**: N concurrent inserts from N separate connections all
-  land (Google inserts appends atomically).
+- **Parallel inserts keep every row**: each insert asks Google to add its own rows. Measured
+  with ten at a time, five rounds: 50 sent, 50 kept.
 - **Updates are cell-targeted, then last-write-wins**: `update()`/`upsert()` write only the
   fields you changed (one cell each), so two clients editing **different fields of the same row**
   both land. Only a true **same-cell** edit is last-write-wins — there are **no transactions and
