@@ -50,6 +50,8 @@ def visit(address, paths, pages):
                 pages.append((page.status, page.read().decode()))
         except HTTPError as e:
             pages.append((e.code, e.read().decode()))
+        except ConnectionResetError:
+            pages.append((None, "no page"))
 
 
 @pytest.fixture
@@ -279,6 +281,8 @@ def test_an_answer_counts_when_the_browser_leaves_before_the_page(google, monkey
 
     monkeypatch.setattr(browser._Page, "_show", gone)
     assert open_sheets(LINK) == [ID]
+    google.browser.join(10)
+    assert google.pages == [(None, "no page")]
 
 
 def test_only_this_program_can_use_the_code(google):
