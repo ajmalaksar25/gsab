@@ -307,4 +307,4 @@ def test_a_value_that_cannot_be_built_or_stored_is_hidden_only_when_encrypted(op
         return "".join(traceback.format_exception(caught.type, caught.value, caught.tb))
 
     assert "ValueError" in shown(False) and "s3cret" in shown(False)
-    assert "ValueError" not in shown(True)
+    assert "ValueError" not in shown(True) and "s3cret" not in shown(True)
