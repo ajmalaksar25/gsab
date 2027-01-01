@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ajmalaksar25/gsab/master/assets/banner-dark.svg">
-  <img src="https://raw.githubusercontent.com/ajmalaksar25/gsab/master/assets/banner-light.svg" alt="A database your whole team can edit." width="100%">
+  <img src="https://raw.githubusercontent.com/ajmalaksar25/gsab/master/assets/banner-light.svg" alt="A free database you can edit." width="100%">
 </picture>
 
 # gsab
