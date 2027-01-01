@@ -20,7 +20,7 @@ class Values:
         rows = self.conn.col_a if range.endswith("!A:A") else self.conn.grid
         return Request({"values": rows})
 
-    def append(self, *, spreadsheetId, range, valueInputOption, insertDataOption, body):
+    def append(self, *, spreadsheetId, range, valueInputOption, body, insertDataOption="OVERWRITE"):
         self.conn.insert_options.append(insertDataOption)
         self.conn.append_ranges.append(range)
         self.conn.appended.append(body["values"])
