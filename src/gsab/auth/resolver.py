@@ -14,6 +14,7 @@ from google.auth.transport.requests import Request
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 from platformdirs import user_config_dir
+from requests.exceptions import RequestException
 
 from ..exceptions.custom_exceptions import AuthError
 from ..exceptions.custom_exceptions import ConnectionError as GSABConnectionError
@@ -276,6 +277,7 @@ def login(
 ) -> Credentials:
     """Run the interactive browser sign-in and cache the token for reuse."""
     from google_auth_oauthlib.flow import InstalledAppFlow
+    from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, OAuth2Error
 
     secrets = _client_secrets(client_secrets)
     if not secrets:
@@ -290,7 +292,21 @@ def login(
 
     config = _load_client_config(secrets)
     flow = InstalledAppFlow.from_client_config(config, _scopes(scopes))
-    creds = flow.run_local_server(port=0, open_browser=not no_browser)
+    try:
+        creds = flow.run_local_server(
+            port=0,
+            open_browser=not no_browser,
+            success_message="You can close this tab. Your terminal shows the result.",
+        )
+    except AccessDeniedError as e:
+        raise AuthError("Sign-in was cancelled in the browser. Nothing was saved.") from e
+    except OAuth2Error as e:
+        raise AuthError(f"Google refused the sign-in: {e}. Run it again.") from e
+    except RequestException as e:
+        raise GSABConnectionError(
+            f"Could not reach Google to finish signing in ({e}). "
+            "Check your connection and try again."
+        ) from e
     _save(creds)
     if secrets == _bundled_client_secret():
         _share_client_with_gsab_js(config)
