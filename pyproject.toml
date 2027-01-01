@@ -32,7 +32,7 @@ dependencies = [
 [project.optional-dependencies]
 # A FastAPI `server` extra is on the roadmap — it returns when it ships.
 mcp = ["mcp>=1.2.0,<2.0.0"]
-tui = ["textual>=0.86"]
+tui = ["textual>=8.0.0"]
 pandas = ["pandas>=2.0"]
 dev = [
     "hatchling>=1.18",
