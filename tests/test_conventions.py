@@ -76,10 +76,10 @@ def test_changelog_has_an_entry_for_the_version():
     )
 
 
-def test_readme_programs_run(monkeypatch, capsys):
+def test_readme_quickstart_runs(monkeypatch, capsys):
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", readme, re.S)
-    quickstart, offline = (code for code in blocks if "asyncio.run(" in code)
+    (quickstart,) = (code for code in blocks if "asyncio.run(" in code)
     opened = []
 
     class Connection(gsab.MemoryConnection):
@@ -96,8 +96,6 @@ def test_readme_programs_run(monkeypatch, capsys):
     rows = [" | ".join(map(str, row.values())) for row in asyncio.run(sheet.read())]
     missing = [row for row in rows if f"| {row} |" not in readme]
     assert rows and not missing, f"The README's table doesn't show what the sheet holds: {rows}"
-
-    exec(compile(offline, "README.md", "exec"), names)
 
 
 def test_readme_links_are_absolute():

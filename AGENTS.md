@@ -29,7 +29,8 @@ to do: `.github/workflows/tests.yml`, `tests/test_conventions.py`, `tests/test_p
    entry to `CHANGELOG.md`. The GitHub release takes its notes from it.
 2. Read the README as a newcomer: does it name what this release adds or changes, and does it
    still look right on GitHub and PyPI, light and dark, on a phone? PyPI shows a new README only
-   after a release. Do the same for gsab-js and npm when you release that.
+   after a release. Keep it short: details go in the docs, and the README links to them.
+   Do the same for gsab-js and npm when you release that.
 3. Keep these in sync: the site `/#roadmap`, and the docs/`llms` files
    (in gsab-frontend — run `npm run docs` there after editing `content/docs/*.md`).
 4. `git tag vX.Y.Z && git push origin vX.Y.Z`. `publish.yml` publishes to PyPI from the tag.
