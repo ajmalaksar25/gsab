@@ -123,35 +123,35 @@ def test_custom_validation_rules_and_unknown_field():
 )
 def test_boolean_conversion_accepts_only_explicit_values(raw, expected):
     schema = Schema("t", [Field("flag", FieldType.BOOLEAN, required=False)])
-    assert schema._convert_value(raw, FieldType.BOOLEAN) is expected
+    assert schema._convert_value(raw, Field("x", FieldType.BOOLEAN)) is expected
 
 
 @pytest.mark.parametrize("raw", ["2", "truthy", "", None, 1])
 def test_boolean_conversion_rejects_ambiguous_values(raw):
     schema = Schema("t", [Field("flag", FieldType.BOOLEAN, required=False)])
     with pytest.raises(ValidationError):
-        schema._convert_value(raw, FieldType.BOOLEAN)
+        schema._convert_value(raw, Field("x", FieldType.BOOLEAN))
 
 
 def test_integer_float_date_datetime_and_json_conversion_edges():
     schema = Schema("t", [Field("n", FieldType.INTEGER, required=False)])
-    assert schema._convert_value("42", FieldType.INTEGER) == 42
+    assert schema._convert_value("42", Field("x", FieldType.INTEGER)) == 42
     for value in (3.9, 3.0, True):
         with pytest.raises(ValueError):
-            schema._convert_value(value, FieldType.INTEGER)
-    assert schema._convert_value("1.5", FieldType.FLOAT) == 1.5
+            schema._convert_value(value, Field("x", FieldType.INTEGER))
+    assert schema._convert_value("1.5", Field("x", FieldType.FLOAT)) == 1.5
     with pytest.raises(ValueError):
-        schema._convert_value(datetime(2024, 1, 2, 3, 4, 5), FieldType.DATE)
-    assert schema._convert_value("2024-01-02", FieldType.DATE) == date(2024, 1, 2)
-    assert schema._convert_value("Date(2024,0,2)", FieldType.DATE) == date(2024, 1, 2)
-    assert schema._convert_value("Date(2024,10,3,4,5,6)", FieldType.DATETIME) == datetime(
-        2024, 11, 3, 4, 5, 6
-    )
-    assert schema._convert_value("2024-01-02T03:04:05Z", FieldType.DATETIME).isoformat() == (
-        "2024-01-02T03:04:05+00:00"
-    )
-    assert schema._convert_value('{"a": 1}', FieldType.JSON) == {"a": 1}
-    assert schema._convert_value({"a": 1}, FieldType.JSON) == {"a": 1}
+        schema._convert_value(datetime(2024, 1, 2, 3, 4, 5), Field("x", FieldType.DATE))
+    assert schema._convert_value("2024-01-02", Field("x", FieldType.DATE)) == date(2024, 1, 2)
+    assert schema._convert_value("Date(2024,0,2)", Field("x", FieldType.DATE)) == date(2024, 1, 2)
+    assert schema._convert_value(
+        "Date(2024,10,3,4,5,6)", Field("x", FieldType.DATETIME)
+    ) == datetime(2024, 11, 3, 4, 5, 6)
+    assert schema._convert_value(
+        "2024-01-02T03:04:05Z", Field("x", FieldType.DATETIME)
+    ).isoformat() == ("2024-01-02T03:04:05+00:00")
+    assert schema._convert_value('{"a": 1}', Field("x", FieldType.JSON)) == {"a": 1}
+    assert schema._convert_value({"a": 1}, Field("x", FieldType.JSON)) == {"a": 1}
 
 
 def test_schema_from_dataclass_maps_types_defaults_optional_and_flags():
@@ -271,3 +271,11 @@ def test_schema_from_pydantic_real_model_when_installed():
     schema = Schema.from_pydantic(ApiUser, primary_key="id", unique=("name",))
     assert_pydantic_shape(schema)
     assert schema.get_field("name").unique is True
+
+
+def test_a_rule_that_raises_hides_only_encrypted_values():
+    rule = ValidationRule(int, "digits only")
+    plain = Field("pin", FieldType.STRING, validation_rules=[rule])
+    hidden = Field("pin", FieldType.STRING, validation_rules=[rule], encrypted=True)
+    assert "s3cret" in Schema("t", [plain]).validate({"pin": "s3cret"})[0]
+    assert Schema("t", [hidden]).validate({"pin": "s3cret"}) == ["digits only"]

@@ -177,11 +177,17 @@ class QueryBuilder:
             and field_def.field_type in (FieldType.DATE, FieldType.DATETIME)
             and value is not None
         ):
-            converted = self._manager.schema._convert_value(value, field_def.field_type)
+            converted = self._manager.schema._convert_value(value, field_def)
             if self._native_dates:
                 return format_gviz_literal(converted)
             return format_gviz_literal(converted.isoformat())
         return format_gviz_literal(value)
+
+    def _refuse_encrypted(self, field: str) -> None:
+        if self._manager._field_map[field].encrypted:
+            raise ValidationError(
+                f"Google cannot filter or sort encrypted field '{field}'. Use read() instead."
+            )
 
     def where(self, field: str, op: str, value: Any = None) -> QueryBuilder:
         """Add an ANDed WHERE condition and return this builder."""
@@ -190,6 +196,8 @@ class QueryBuilder:
             raise ValidationError(
                 f"Unknown query operator {op!r}. Use one of: {', '.join(sorted(self._OPERATORS))}."
             )
+        if op not in ("is_null", "is_not_null"):
+            self._refuse_encrypted(field)
         if op in ("is_null", "is_not_null"):
             if value is not None:
                 raise ValidationError(f"Operator {op} does not take a value.")
@@ -222,6 +230,7 @@ class QueryBuilder:
         if not isinstance(desc, bool):
             raise ValidationError("desc must be a boolean.")
         self._manager.column(field)
+        self._refuse_encrypted(field)
         self._order.append((field, desc))
         return self
 

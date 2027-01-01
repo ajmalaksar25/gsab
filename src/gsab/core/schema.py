@@ -384,6 +384,11 @@ def _convert_integer(value: Any) -> int:
     raise ValueError("invalid integer")
 
 
+def invalid_value(field: Field, value: Any) -> str:
+    shown = "" if field.encrypted else f": {value}"
+    return f"Invalid value for type {field.field_type}{shown}"
+
+
 def _convert_float(value: Any) -> float:
     if isinstance(value, bool):
         raise ValueError("booleans are not floats")
@@ -399,7 +404,7 @@ def _convert_boolean(value: Any) -> bool:
             return True
         if normalized in {"false", "0", "no"}:
             return False
-    raise ValidationError(f"Invalid value for type {FieldType.BOOLEAN}: {value}")
+    raise ValueError("not a boolean")
 
 
 def _convert_date(value: Any) -> date:
@@ -459,7 +464,7 @@ def _rule_errors(field: Field, value: Any) -> list[str]:
             if not rule.condition(value):
                 errors.append(rule.error_message)
         except Exception as e:
-            errors.append(f"Validation error: {str(e)}")
+            errors.append(rule.error_message if field.encrypted else f"Validation error: {e}")
     return errors
 
 
@@ -561,22 +566,20 @@ class Schema:
         primitive_check = _PRIMITIVE_CHECKS.get(ft)
         if primitive_check is not None:
             if not primitive_check(value):
-                return [f"Invalid value for type {ft}: {value}"]
+                return [invalid_value(field, value)]
         else:
             try:
-                self._convert_value(value, ft)
+                self._convert_value(value, field)
             except ValueError as e:
                 return [str(e)]
         return _rule_errors(field, value)
 
-    def _convert_value(self, value: Any, field_type: FieldType) -> Any:
+    def _convert_value(self, value: Any, field: Field) -> Any:
         try:
-            converter = _CONVERTERS.get(field_type)
+            converter = _CONVERTERS.get(field.field_type)
             return converter(value) if converter else str(value)
-        except ValidationError:
-            raise
         except Exception as e:
-            raise ValidationError(f"Invalid value for type {field_type}: {value}") from e
+            raise ValidationError(invalid_value(field, value)) from (None if field.encrypted else e)
 
     def apply_defaults(self, data: dict[str, Any]) -> dict[str, Any]:
         """Return a copy of ``data`` with missing/None fields materialized from defaults."""
