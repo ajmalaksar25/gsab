@@ -1,8 +1,11 @@
 """GSAB MCP server: expose a Google Sheet as a database to an MCP host."""
 
 import asyncio
+import os
+import sys
 from collections.abc import Sequence
 from concurrent.futures import Future
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
 from threading import Thread
@@ -96,7 +99,9 @@ class _ServerState:
             return {
                 "waiting": "Google's file window is open in the user's browser. Ask them to choose "
                 "the sheet there, then call open_sheet again with the same link. If no window "
-                f"opened, ask them to run `gsab open {sheet_id or ''}` in a terminal."
+                "opened or they closed it, ask them to run "
+                f"`{' '.join(['gsab open', *filter(None, [sheet_id])])}` in a terminal and give "
+                "you the link it prints, then call open_sheet with that link."
             }
         conn = SheetConnection()
         sheets = await conn._opened_info(ids)
@@ -276,10 +281,32 @@ def build_server(*, read_only: bool = False, policy: AccessPolicy | None = None)
 mcp = build_server()
 
 
+@contextmanager
+def _private_stdio():
+    """Keep programs started from here, such as a browser, away from the protocol's pipes."""
+    original = sys.stdin, sys.stdout
+    pipes = [os.dup(fd) for fd in (0, 1)]
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1):
+        os.dup2(nothing, fd)
+    os.close(nothing)
+    sys.stdin = os.fdopen(os.dup(pipes[0]), "r", encoding="utf-8")
+    sys.stdout = os.fdopen(os.dup(pipes[1]), "w", encoding="utf-8")
+    try:
+        yield
+    finally:
+        sys.stdin, sys.stdout = original
+        for fd, pipe in enumerate(pipes):
+            os.dup2(pipe, fd)
+            os.close(pipe)
+
+
 def main(read_only: bool = False, policy_path: str | None = None) -> None:
     """Run the GSAB MCP server over stdio, optionally under an AccessPolicy profile."""
     policy = AccessPolicy.load(policy_path) if policy_path else None
-    build_server(read_only=read_only, policy=policy).run()
+    server = build_server(read_only=read_only, policy=policy)
+    with _private_stdio():
+        server.run()
 
 
 if __name__ == "__main__":

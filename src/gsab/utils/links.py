@@ -13,8 +13,9 @@ def parse_sheet_link(value: str) -> tuple[str, int | None]:
     if "/" not in value:
         return value, None
     host, path, query, fragment = re.fullmatch(
-        r"(?:https?://)?([^/?#]*)([^?#]*)\??([^#]*)#?(.*)", value, re.DOTALL
+        r"(?:https?://)?([^/?#]*)([^?#]*)\??([^#]*)#?(.*)", value, re.DOTALL | re.IGNORECASE
     ).groups()
+    host = host.lower()
     found = None
     if host == "docs.google.com":
         found = re.search(r"/spreadsheets/(?:.+?/)?d/(?!e/)([\w-]+)", path)

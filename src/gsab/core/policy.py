@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..exceptions.custom_exceptions import PolicyError, ValidationError
+from ..utils.links import parse_sheet_link
 
 _ROLE_RANK = {"reader": 0, "commenter": 1, "writer": 2}
 _ROLE_ALIASES = {
@@ -62,7 +63,7 @@ class AccessPolicy:
             or not all(isinstance(sheet_id, str) for sheet_id in self.allowed_sheets)
         ):
             raise ValidationError(
-                "allowed_sheets must be None or a list of spreadsheet id strings."
+                "allowed_sheets must be None or a list of spreadsheet ids or links."
             )
 
     def ensure_writable(self, op: str) -> None:
@@ -72,7 +73,9 @@ class AccessPolicy:
 
     def ensure_sheet_allowed(self, sheet_id: str) -> None:
         """Raise ``PolicyError`` if ``sheet_id`` is outside an explicit allowlist."""
-        if self.allowed_sheets is not None and sheet_id not in self.allowed_sheets:
+        if self.allowed_sheets is not None and sheet_id not in {
+            parse_sheet_link(allowed)[0] for allowed in self.allowed_sheets
+        }:
             raise PolicyError(
                 f"Sheet {sheet_id} is not in this AccessPolicy's allowed_sheets. "
                 "Add it to allowed_sheets to operate on it."

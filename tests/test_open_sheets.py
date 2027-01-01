@@ -1,6 +1,8 @@
 import asyncio
 import gc
 import json
+import subprocess
+import sys
 import webbrowser
 from threading import Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -21,7 +23,14 @@ from gsab import (
 )
 from gsab.auth import FULL_SCOPES, open_sheets, resolver
 from gsab.cli import app
-from gsab.exceptions import AuthError, NotFoundError, PolicyError, ValidationError
+from gsab.exceptions import (
+    APIError,
+    AuthError,
+    NotFoundError,
+    PermissionDeniedError,
+    PolicyError,
+    ValidationError,
+)
 from gsab.utils.errors import error_for_status
 from gsab.utils.links import parse_sheet_link
 from tests.conftest import Request, http_error
@@ -70,6 +79,7 @@ def google(tmp_path, monkeypatch):
     monkeypatch.setattr(resolver, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(resolver, "TOKEN_PATH", tmp_path / "config" / "token.json")
     monkeypatch.setattr(resolver, "_keyring", lambda: None)
+    monkeypatch.setattr(resolver, "_try_adc", lambda scopes: None)
     for name in (
         resolver.ENV_CLIENT_SECRETS,
         resolver.ENV_SERVICE_ACCOUNT,
@@ -143,6 +153,7 @@ def sheets(monkeypatch):
         (f"https://docs.google.com/a/example.com/spreadsheets/d/{ID}/edit", (ID, None)),
         (f"https://docs.google.com/spreadsheets/d/{ID}/edit?gid=7#gid=0", (ID, 0)),
         (f"https://drive.google.com/file/d/{ID}/view", (ID, None)),
+        (f"HTTPS://Docs.Google.com/spreadsheets/d/{ID}/edit", (ID, None)),
         ("https://docs.google.com/spreadsheets/d/memory-1/edit", ("memory-1", None)),
     ],
 )
@@ -219,7 +230,7 @@ def test_a_machine_without_a_browser_says_what_to_run(google, monkeypatch):
         resolver.login()
 
 
-@pytest.mark.parametrize("scopes", [list(FULL_SCOPES), " ".join(FULL_SCOPES)])
+@pytest.mark.parametrize("scopes", [list(FULL_SCOPES), " ".join(FULL_SCOPES), FULL_SCOPES[:1]])
 def test_full_access_is_never_traded_for_less(google, scopes):
     save_token(scopes=scopes)
     assert open_sheets(LINK) == [ID]
@@ -236,6 +247,33 @@ def test_a_service_account_is_told_whom_to_share_with(google, tmp_path, monkeypa
     with pytest.raises(AuthError, match="Share the sheet with bot@project"):
         open_sheets(LINK)
     assert google.asked == []
+
+
+def test_a_gcloud_sign_in_is_not_replaced_without_asking(google, monkeypatch):
+    monkeypatch.setattr(resolver, "_try_adc", lambda scopes: object())
+    with pytest.raises(AuthError, match="Run `gsab auth login` once"):
+        open_sheets(LINK)
+    assert google.asked == []
+    save_token()
+    assert open_sheets(LINK) == [ID]
+
+
+def test_an_empty_link_offers_every_sheet(google):
+    assert open_sheets(" ") == [ID]
+    assert "file_ids" not in google.asked[0]
+
+
+@pytest.mark.parametrize("newer", [None, "chosen"])
+def test_a_sign_in_made_during_a_refresh_is_kept(google, monkeypatch, newer):
+    def refresh(self, request):
+        self.token, self.expiry = "refreshed", None
+        if newer:
+            save_token(token=newer, refresh_token="newer")
+
+    monkeypatch.setattr(resolver.Credentials, "refresh", refresh)
+    save_token(expiry="2020-01-01T00:00:00Z")
+    assert resolver.resolve_credentials().token == "refreshed"
+    assert google.saved()["token"] == (newer or "refreshed")
 
 
 def test_a_full_sign_in_made_while_choosing_is_kept(google):
@@ -307,6 +345,12 @@ def test_a_sheet_the_account_cannot_open_names_another_way(google, sheets):
     assert "owner to share it" in result.output and "gsab open" not in result.output
 
 
+async def test_the_sheet_that_cannot_be_opened_is_named(sheets):
+    sheets.reachable = {ID}
+    with pytest.raises(PermissionDeniedError, match=OTHER):
+        await SheetConnection()._opened_info([ID, OTHER])
+
+
 async def test_sheet_info_takes_a_link(sheets):
     sheets.reachable = {ID}
     assert (await SheetConnection().sheet_info(LINK))["sheet_id"] == ID
@@ -324,6 +368,23 @@ async def test_memory_sheets_have_a_title_and_a_working_link():
 @pytest.mark.parametrize("status", [403, 404])
 def test_refused_sheets_name_the_way_in(status):
     assert "gsab open" in str(error_for_status(status, "no"))
+
+
+def test_an_api_that_is_switched_off_keeps_googles_instructions():
+    error = error_for_status(
+        403,
+        "Google Sheets API has not been used in project 12 before or it is disabled. "
+        "Enable it by visiting https://console.developers.google.com/apis/api/sheets",
+    )
+    assert type(error) is APIError
+    assert "Enable it by visiting" in str(error) and "gsab open" not in str(error)
+
+
+def test_an_allowlist_takes_links():
+    policy = AccessPolicy(allowed_sheets=[LINK])
+    policy.ensure_sheet_allowed(ID)
+    with pytest.raises(PolicyError):
+        policy.ensure_sheet_allowed(OTHER)
 
 
 async def test_from_sheet_opens_the_tab_a_link_points_to(sheets):
@@ -366,6 +427,25 @@ class TestMCP:
         assert first == [{"name": "Lin", "'A'": "yes"}]
         assert capfd.readouterr().out == "", "stdout carries the MCP protocol"
 
+    def test_programs_started_by_the_server_stay_out_of_the_protocol(self, server):
+        code = (
+            "import subprocess, sys\n"
+            "from gsab.mcp.server import _private_stdio\n"
+            "child = [sys.executable, '-c', 'import sys; print(sys.stdin.read())']\n"
+            "with _private_stdio():\n"
+            "    subprocess.run(child, check=True)\n"
+            "    print('protocol', sys.stdin.read(), flush=True)\n"
+            "print('after')\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            input="message",
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.stdout.split() == ["protocol", "message", "after"], done.stderr
+
     async def test_a_sheet_within_reach_opens_no_window(self, server, google, sheets):
         sheets.reachable = {ID}
         await self.call(server.build_server(), "open_sheet", link=LINK)
@@ -380,6 +460,7 @@ class TestMCP:
         for _ in range(2):
             waiting = (await self.call(built, "open_sheet"))["waiting"]
             assert "call open_sheet again" in waiting
+            assert "`gsab open`" in waiting
         assert len(google.asked) == 1
         sheets.reachable = {ID}
         back = {"state": google.asked[0]["state"], "code": "c", "picked_file_ids": ID}

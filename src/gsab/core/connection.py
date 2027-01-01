@@ -140,13 +140,16 @@ class SheetConnection:
 
     async def _opened_info(self, sheet_ids: list[str]) -> list[dict]:
         """Describe sheets the user has just chosen, for which choosing again is no remedy."""
-        try:
-            return [await self.sheet_info(sheet_id) for sheet_id in sheet_ids]
-        except (NotFoundError, PermissionDeniedError) as e:
-            raise PermissionDeniedError(
-                "The Google account you signed in with cannot open this sheet. "
-                "Ask the sheet's owner to share it with that account."
-            ) from e
+        opened = []
+        for sheet_id in sheet_ids:
+            try:
+                opened.append(await self.sheet_info(sheet_id))
+            except (NotFoundError, PermissionDeniedError) as e:
+                raise PermissionDeniedError(
+                    f"The Google account you signed in with cannot open sheet {sheet_id}. "
+                    "Ask the sheet's owner to share it with that account."
+                ) from e
+        return opened
 
     def authorized_session(self):
         """Return a persistent AuthorizedSession for gviz queries."""

@@ -217,7 +217,8 @@ def _load_cached(scopes: Sequence[str] | None) -> Credentials | None:
             raise GSABConnectionError(
                 f"Could not reach Google to refresh your session ({e}). Check your connection."
             ) from e
-        _save(creds)
+        if _cached_token_info().get("refresh_token") == token_info["refresh_token"]:
+            _save(creds)
     return creds if creds and creds.valid else None
 
 
@@ -323,8 +324,9 @@ def open_sheets(
     Raises:
         AuthError: If nothing was chosen, or this sign-in does not choose sheets this way.
     """
-    links = [links] if isinstance(links, str) else links or []
-    offered = [parse_sheet_link(link)[0] for link in links]
+    if isinstance(links, str):
+        links = [links] if links.strip() else []
+    offered = [parse_sheet_link(link)[0] for link in links or []]
     service_account_path = _service_account_file()
     if service_account_path:
         email = _load_client_config(service_account_path).get("client_email", "its email address")
@@ -337,8 +339,13 @@ def open_sheets(
         if offered:
             return offered
         raise AuthError(
-            "You signed in with --full, so GSAB already reaches every sheet you can open. "
-            "Use the sheet's link."
+            "Your sign-in already reaches every sheet you can open. Use the sheet's link."
+        )
+    if not token and _try_adc(None):
+        raise AuthError(
+            "GSAB is using your gcloud sign-in, and Google's window cannot add sheets to it. "
+            "Run `gsab auth login` once, then open the sheet again. To stay with gcloud, "
+            "share the sheet with that account instead."
         )
     if token.get("client_id") and token.get("client_secret"):
         config, bundled = _installed_client(token["client_id"], token["client_secret"]), False
@@ -396,7 +403,7 @@ def _save_picked(creds: Credentials) -> None:
 
 
 def _is_full(token: dict) -> bool:
-    return "https://www.googleapis.com/auth/drive" in _scope_set(token.get("scopes"))
+    return not _scope_set(FULL_SCOPES).isdisjoint(_scope_set(token.get("scopes")))
 
 
 def _cached_token_info() -> dict:

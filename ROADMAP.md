@@ -54,8 +54,8 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
 - **Charts** (native in-sheet `chart()`), **pandas bridge** (`to_dataframe`/`from_dataframe`).
 - **Public sharing**: `share(role=...)` makes a created sheet accessible to anyone with the link
   (`reader`/`commenter`/`writer`, returns the URL), `unshare()` revokes, `csv_url` is the export
-  URL. Stays on the non-sensitive `drive.file` scope — GSAB owns the sheets it creates. Only
-  sheets GSAB created, not a user's pre-existing ones.
+  URL. Stays on the non-sensitive `drive.file` scope, which covers the sheets GSAB created and
+  those the user chose with `gsab open`.
 - **Field encryption** (Fernet).
 - **Access control (`AccessPolicy`)** — guardrails you pass to `SheetManager` / the MCP server and
   share as a JSON profile: read-only mode, an optional allowed-sheets allowlist (on top of the

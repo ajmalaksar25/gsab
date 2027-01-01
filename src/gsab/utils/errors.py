@@ -44,7 +44,8 @@ _LOCAL_FILE_ERRORS = (FileNotFoundError, PermissionError, IsADirectoryError, Not
 
 _OPEN_HINT = (
     'If GSAB did not create this sheet, run `gsab open "LINK"` (over MCP, call open_sheet) '
-    "and choose it in Google's window."
+    "and choose it in Google's window. With a service account, share the sheet with its email "
+    "address instead."
 )
 
 # httplib2.Http is not thread-safe, and requests built from one service share it.
@@ -61,6 +62,8 @@ def error_for_status(status: int, detail: str) -> GSABError:
     if status == 403:
         if "quota" in low or "rate limit" in low or "ratelimit" in low:
             return QuotaExceededError(f"Google API quota exceeded ({detail}). Wait, then retry.")
+        if "has not been used in project" in low or "accessnotconfigured" in low:
+            return APIError(f"This Google Cloud project cannot use the API yet: {detail}")
         return PermissionDeniedError(
             f"Access denied ({detail}). Check this account can open the spreadsheet "
             "and that the needed scopes were granted at login. "

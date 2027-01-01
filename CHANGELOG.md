@@ -8,7 +8,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 ### Added
 - **`gsab open`: use sheets you already have.** Choose them in Google's own file window; GSAB then reaches those and no others. Before, this needed `gsab auth login --full`, which covers every sheet in the account. With a link, the window offers only that sheet.
 - **MCP `open_sheet`.** An agent that is refused a sheet opens the same window for the user and carries on. It returns each sheet's title and tabs. Also available with `--read-only`; `allowed_sheets` still applies.
-- **Links work as sheet ids** in `db.sheet_id`, `SheetManager(sheet_id=...)`, `from_sheet()` and every MCP tool. `from_sheet()` and the MCP tools open the tab the link points to.
+- **Links work as sheet ids** in `db.sheet_id`, `SheetManager(sheet_id=...)`, `from_sheet()`, `allowed_sheets` and every MCP tool. `from_sheet()` and the MCP tools open the tab the link points to.
 - **`SheetConnection.sheet_info(sheet_id)`** (id or link) returns a sheet's title, link and tabs.
 - **Edit conflicts.** Pass the values you last read as `expect` to `update()` or `delete()`, including over MCP. If any matching row differs, GSAB raises `ConflictError` and writes nothing. The check uses the existing read. Sheets has no conditional write, so an edit after that read can still be missed.
 - **Shared request budgets (Beta).** Set `reads_per_minute` or `writes_per_minute` on `SheetConnection` to queue Sheets API attempts across its managers. Both are off by default.
@@ -16,10 +16,13 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ### Changed
 - **Unknown filter fields now raise `ValidationError`** in `read()`, `count()`, `find_one()`, `watch()`, `to_dataframe()` and MCP reads, even inside `$or`. A typo could previously return an empty or incorrect result. The error lists the unknown and available fields.
+- **An API that is switched off in your Google Cloud project raises `APIError`**, with Google's link to enable it. It was a `PermissionDeniedError` about sheet access.
 - **`chart()` refuses encrypted fields.** Google would have drawn the encrypted text.
 - **`chart(kind="PIE")` takes one `y` field.** More than one raises `ValidationError`; the extra ones were dropped without a word.
 
 ### Fixed
+- `gsab mcp` keeps its stdin and stdout to itself. A browser it starts could use them and break the connection to the agent.
+- A sign-in made while another program refreshes the old one is no longer overwritten.
 - Google's one-time sign-in code stays out of the log. A program that logs at INFO level wrote it to stderr.
 - A broken client-secrets file, or a sign-in file that can't be read or written, gives a clear message instead of a Python traceback.
 - A sign-in on a computer without a browser says to use `--no-browser` instead of ending in a Python traceback.
