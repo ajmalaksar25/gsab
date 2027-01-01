@@ -12,7 +12,7 @@ description: >
 
 GSAB treats a Google Spreadsheet like a database: one tab = one table, a `Schema` gives
 it typed columns + validation, and an async `SheetManager` gives you CRUD plus server-side
-`query()` and native charts. Python 3.9+.
+`query()` and native charts. Python 3.10+.
 
 ## Setup
 
@@ -32,7 +32,7 @@ schema = Schema("users", [
     Field("id",    FieldType.INTEGER, primary_key=True),       # enforced unique key
     Field("name",  FieldType.STRING,  required=True, max_length=80),
     Field("plan",  FieldType.STRING,  default="free"),       # default => optional
-    Field("price", FieldType.FLOAT),
+    Field("price", FieldType.FLOAT, required=False),
 ])
 
 async def main():
