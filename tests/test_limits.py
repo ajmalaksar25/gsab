@@ -139,12 +139,50 @@ def test_threads_with_their_own_event_loops_share_one_queue(monkeypatch):
     monkeypatch.setattr("gsab.core.connection.monotonic", lambda: 0.0)
     asyncio.run(budget.acquire())
     asyncio.run(budget.acquire())
-    budget._starts.extend([60, 60])
+    budget._waiting.extend([object(), object()])
     monkeypatch.setattr(asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(budget.acquire())
     assert waits == [120]
-    assert list(budget._starts) == [0, 0, 60, 60]
+    assert (list(budget._started), len(budget._waiting)) == ([0, 0], 2)
+
+
+async def test_cancelling_out_of_order_never_exceeds_the_budget(clock):
+    budget = SheetConnection(reads_per_minute=2)._reads
+    starts = []
+
+    async def start():
+        await budget.acquire()
+        starts.append(clock.now)
+
+    def queue(count):
+        return [asyncio.create_task(start()) for _ in range(count)]
+
+    real_sleep, held = asyncio.sleep, asyncio.Event()
+
+    async def sleep_when_released(delay):
+        await held.wait()
+        await real_sleep(delay)
+
+    asyncio.sleep = sleep_when_released
+    try:
+        first = queue(5)
+        await yield_once(0)
+        first[2].cancel()
+        first[3].cancel()
+        await yield_once(0)
+        second = queue(3)
+        await yield_once(0)
+        second[1].cancel()
+        await yield_once(0)
+        last = queue(1)
+        await yield_once(0)
+        held.set()
+        await asyncio.gather(*first, *second, *last, return_exceptions=True)
+    finally:
+        asyncio.sleep = real_sleep
+    assert len(starts) == 6
+    assert all(later - earlier >= 60 for earlier, later in zip(starts, starts[2:], strict=False))
 
 
 @pytest.mark.parametrize("operation", ["insert", "update"])

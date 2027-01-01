@@ -91,7 +91,7 @@ Managers on the same connection can use the whole budget at once. When the last 
 
 Each Sheets API attempt counts, including retries. A batch counts once. An insert also reads headers or checks keys. Metadata and header reads count, including the header lookup in `select().run()`. The [Visualization query](https://developers.google.com/chart/interactive/docs/spreadsheets) itself and [Drive calls](https://developers.google.com/workspace/drive/api/guides/quotas) such as sharing are outside these budgets.
 
-Other connections and processes can still use the same Google quota. Leave room for them. GSAB still retries rate limits with backoff.
+Other connections and processes can still use the same Google quota. Leave room for them. A request can also leave slightly after its turn on a busy machine, so treat the limit as a target. GSAB still retries rate limits with backoff.
 
 ## Join rows in Python (Beta)
 

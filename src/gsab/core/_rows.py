@@ -165,10 +165,12 @@ def typed_filters(schema: Schema, filters: dict[str, Any] | None) -> dict[str, A
 
 def comparable(schema: Schema, field: Field, value: Any) -> Any:
     """A form of ``value`` that is equal for two cells only when they hold the same thing."""
-    if value is None or value == "":
+    if value is None:
         return None
     if field.field_type == FieldType.JSON:
         return json.dumps(value, sort_keys=True, default=str)
+    if value == "":
+        return None
     return _typed_operand(schema, field, "$eq", value)
 
 

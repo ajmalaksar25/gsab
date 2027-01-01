@@ -71,7 +71,8 @@ async def test_manual_edit_since_last_read_blocks_update():
 
 
 @pytest.mark.parametrize(
-    ("before", "after"), [("123", 123), (True, 1), ({"a": [True]}, {"a": [1]}), ("x", None)]
+    ("before", "after"),
+    [("123", 123), (True, 1), ({"a": [True]}, {"a": [1]}), ("x", None), ("", None)],
 )
 async def test_expect_tells_json_types_apart(before, after):
     schema = Schema("t", [Field("id", FieldType.INTEGER), Field("data", FieldType.JSON)])

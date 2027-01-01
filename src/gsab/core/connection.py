@@ -11,30 +11,42 @@ from ..exceptions.custom_exceptions import ConnectionError, GSABError, Validatio
 
 
 class _MinuteBudget:
-    """Give each attempt a start time in arrival order, across threads and event loops."""
+    """Admit attempts in arrival order, across threads and event loops."""
 
     def __init__(self, limit: int, name: str):
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValidationError(f"{name} must be a positive integer.")
         self.limit = limit
-        self._starts: deque[float] = deque()
+        self._started: deque[float] = deque()
+        self._waiting: list[object] = []
         self._guard = threading.Lock()
 
     async def acquire(self) -> None:
+        ticket = object()
+        with self._guard:
+            self._waiting.append(ticket)
+        try:
+            while (wait := self._admit(ticket)) > 0:
+                await asyncio.sleep(wait)
+        finally:
+            with self._guard:
+                if ticket in self._waiting:
+                    self._waiting.remove(ticket)
+
+    def _admit(self, ticket: object) -> float:
+        """Start ``ticket`` and return 0, or return the seconds until its turn."""
         with self._guard:
             now = monotonic()
-            while self._starts and self._starts[0] + 60 <= now:
-                self._starts.popleft()
-            full = len(self._starts) >= self.limit
-            start = max(now, self._starts[-self.limit] + 60) if full else now
-            self._starts.append(start)
-        try:
-            while (wait := start - monotonic()) > 0:
-                await asyncio.sleep(wait)
-        except asyncio.CancelledError:
-            with self._guard:
-                self._starts.remove(start)
-            raise
+            while self._started and self._started[0] + 60 <= now:
+                self._started.popleft()
+            place = len(self._started) + self._waiting.index(ticket)
+            minutes, slot = divmod(place, self.limit)
+            if minutes == 0:
+                self._waiting.remove(ticket)
+                self._started.append(now)
+                return 0
+            opened = self._started[slot] if slot < len(self._started) else now
+            return opened + 60 * minutes - now
 
 
 class SheetConnection:
