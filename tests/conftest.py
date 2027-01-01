@@ -74,6 +74,8 @@ class Service:
 
 
 class FakeConnection:
+    _reads = _writes = None
+
     def __init__(self, grid, *, col_a=None, batch_reply=None, tab="t", sheet_id=7, connected=True):
         self.grid = grid
         self.col_a = col_a if col_a is not None else [[row[0]] for row in grid if row]

@@ -3,27 +3,22 @@
 All notable changes to GSAB are documented here. This project follows [Semantic Versioning](https://semver.org).
 Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatically.
 
-## Unreleased
+## [Unreleased]
 
 ### Added
 - **Edit conflicts.** Pass the values you last read as `expect` to `update()` or `delete()`, including over MCP. If any matching row differs, GSAB raises `ConflictError` and writes nothing. The check uses the existing read. Sheets has no conditional write, so an edit after that read can still be missed.
+- **Shared request budgets (Beta).** Set `reads_per_minute` or `writes_per_minute` on `SheetConnection` to queue Sheets API attempts across its managers. Both are off by default.
+- **`gsab.join()` (Beta).** Combine two `read()` results in Python with an inner or left join. Use `suffix` to keep fields with the same name.
 
 ### Changed
 - **Unknown filter fields now raise `ValidationError`** in `read()`, `count()`, `find_one()`, `watch()`, `to_dataframe()` and MCP reads, even inside `$or`. A typo could previously return an empty or incorrect result. The error lists the unknown and available fields.
-
-### Fixed
-- MCP `create_sheet` rejects a `primary_key` missing from `columns` before creating a spreadsheet.
-- `query()` raises `ConnectionError` immediately on TLS certificate errors. Transient connection failures still retry.
-
-### Fixed
-
-- **`gsab auth login`** — pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
-
-### Changed
 - **`chart(kind="PIE")` takes one `y` field.** More than one raises `ValidationError`; the extra ones were dropped without a word.
 
 ### Fixed
 - **Bar and combo charts work.** Google refused every `chart(kind="BAR")` and `chart(kind="COMBO")`. A combo chart draws its first `y` field as columns and the others as lines.
+- **`gsab auth login`.** Pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
+- MCP `create_sheet` rejects a `primary_key` missing from `columns` before creating a spreadsheet.
+- `query()` raises `ConnectionError` immediately on TLS certificate errors. Transient connection failures still retry.
 
 ## [0.13.0] — 2026-12-31
 

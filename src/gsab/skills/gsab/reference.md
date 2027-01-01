@@ -16,12 +16,23 @@ Async unless noted. Import from `gsab`.
 
 ## Connection
 
-- `SheetConnection(credentials_path=None, *, credentials=None, service_account_file=None, scopes=None, interactive=False)`
+- `SheetConnection(credentials_path=None, *, credentials=None, service_account_file=None, scopes=None, interactive=False, reads_per_minute=None, writes_per_minute=None)`
+  - **Shared budgets (Beta, API may change).** Set either to a positive integer. Each defaults to off. Managers on this connection run immediately until that many attempts fall in the last 60 seconds, then wait in order for a slot. Retries count. A batch is one request.
+  - [Sheets API limits](https://developers.google.com/workspace/sheets/api/limits) default to 60 reads and 60 writes per minute per user per project, 300 of each per project. Other connections and processes share Google's quota but have independent budgets.
+  - Reads include metadata, key checks and headers, even before writes or `select().run()`. Drive calls and the gviz request in `query()` are outside both budgets.
   - `await connect()` — resolve credentials + build the client (called lazily by SheetManager).
   - `is_connected() -> bool`
   - Credential resolution order: explicit service account → cached `gsab auth login` token → gcloud ADC → (interactive browser).
 
 **Tests:** `MemoryConnection()` in place of `SheetConnection()` keeps sheets in memory (no account or network; call `create_sheet` first). Same validation, filters and types; `query()` / `select().run()` raise `ValidationError`.
+
+## Join rows (Beta, API may change)
+
+`join(left, right, *, on, how="inner", suffix="") -> list[dict]` is synchronous. Pass two `read()` results. It makes no requests and leaves both inputs unchanged.
+
+- Use `on="id"` for a shared field or `on=("customer_id", "id")` to keep both names. Keys match by Python type and value, so `"1"` differs from `1`. `None` and `""` never match. Missing key fields and unhashable keys such as lists or dictionaries raise `ValidationError`.
+- Each match gives one row, in left order then right order. `how="left"` also keeps unmatched left rows, filling right fields with `None`. An empty right list adds no fields.
+- Except for a shared key, duplicate fields raise `ValidationError`. Use `suffix="_customer"` to rename only the conflicts on the right. The new names must be free on both sides.
 
 ## SheetManager(connection, schema, encryption_key=None, *, policy=None, sheet_id=None)
 

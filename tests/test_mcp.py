@@ -134,6 +134,8 @@ async def test_attach_reads_full_header_with_fields_mask_and_quoted_tab(monkeypa
             return Spreadsheets()
 
     class Conn:
+        _reads = None
+
         def __init__(self):
             self.service = Service()
             self.credentials = object()

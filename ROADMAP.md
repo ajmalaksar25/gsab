@@ -92,8 +92,8 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
   or runs a concurrent `delete()` before the write lands, the target's physical row index
   shifts and the write can hit the row now at that position. Serialize writers that mutate
   the same tab, or re-read and retry after a conflicting structural edit.
-- **Reads are eventually consistent**; rate limits apply (≈300 reads/min, 60 writes/min per
-  project by default).
+- **Reads are eventually consistent**. [Sheets quotas](https://developers.google.com/workspace/sheets/api/limits)
+  default to 60 reads and 60 writes per minute per user per project, 300 of each per project.
 - Guidance: treat GSAB as an append-friendly, last-write-wins store. For write-heavy or
   strongly-consistent needs, put a queue in front or use a real database.
 
@@ -113,8 +113,10 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
   machine-readable JSON for `jq` and scripts. Broader JSON input/stdin import remains planned.
 - **PEP 561 typing** *(Beta)* — the wheel ships `py.typed` and the new public APIs carry
   inline annotations for type checkers.
-- **Rate-aware batching / pooling** — saturate the ~300 req/min budget safely (shared auth +
-  reusable clients + a batching layer), not persistent DB connections. *(Planned)*
+- **Shared request budgets** *(Beta, unreleased)* — managers on one `SheetConnection` can
+  share separate rolling limits for Sheets reads and writes. Automatic batching remains planned.
+- **Joins in Python** *(Beta, unreleased)* — `join()` combines two lists of rows with an
+  inner or left join. Sheets still has no server-side joins or foreign keys.
 
 ## Experimental (shipped early, flagged in docs)
 
@@ -140,14 +142,6 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
 - **Form → sheet sync** — a custom app form calls `insert()` on submit (works today); Google
   Forms already write to a linked sheet which GSAB reads. A turnkey "form table stays in
   sync" helper builds on the reactive layer. *(Planned/Experimental)*
-
-## Researching / later
-
-- **Relations / joins** — Sheets has no foreign keys or joins; a client-side join helper
-  across sheets is feasible (read + join in Python), not DB-enforced. *(Researching)*
-- **Connection pooling semantics** — for Sheets this means rate-limited concurrency + shared
-  auth across reusable clients, plus a batching layer; not persistent DB connections.
-  *(Researching)*
 
 ## Out of scope (and why)
 
