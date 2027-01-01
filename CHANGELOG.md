@@ -16,7 +16,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - **`chart(kind="PIE")` takes one `y` field.** More than one raises `ValidationError`; the extra ones were dropped without a word.
 
 ### Fixed
-- **`gsab tui` needs Textual 8 or newer, and now says so.** With an older one its buttons and menus did nothing.
+- **`gsab tui` needs Textual 8 or newer, and now says so.** With an older one it stopped with an error while opening.
 - Square brackets in a sheet id, a link or a profile path no longer close `gsab tui`.
 - **Bar and combo charts work.** Google refused every `chart(kind="BAR")` and `chart(kind="COMBO")`. A combo chart draws its first `y` field as columns and the others as lines.
 - **`gsab auth login`.** Pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.

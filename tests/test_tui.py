@@ -142,10 +142,10 @@ async def test_app_probe_edit_persist_and_alias_profile(tmp_path):
         assert aliased.is_running
 
 
-@pytest.mark.parametrize("typed", ["[/x]", "[red]S", "a[b", "\\[/x]"])
+@pytest.mark.parametrize("typed", ["[/x]", "[red]S", "a[b", "\\[Q1]", "[:rocket:]"])
 async def test_brackets_are_shown_as_typed(typed):
     pytest.importorskip("textual")
-    from textual.widgets import Button, Input, RichLog, Switch
+    from textual.widgets import Button, Input, Label, RichLog, Switch
 
     from gsab.tui.app import PolicyConsole
 
@@ -161,3 +161,6 @@ async def test_brackets_are_shown_as_typed(typed):
         await pilot.pause()
         assert app.policy.allowed_sheets == [typed]
         assert typed in app.query_one("#feed", RichLog).lines[-1].text
+        assert str(app.query_one("#allowlist Label", Label).render()) == typed
+        notices = [str(toast.render()) for toast in app.screen.query("Toast")]
+        assert any(f"could not load {typed}" in notice for notice in notices), notices
