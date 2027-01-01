@@ -6,6 +6,7 @@ import contextlib
 from dataclasses import fields
 from typing import Any
 
+from rich.markup import escape
 from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -98,7 +99,9 @@ class PolicyConsole(App):
                 with Horizontal(classes="row"):
                     yield Input(placeholder="spreadsheet id", id="new_sheet")
                     yield Button("Add", id="add_sheet", variant="primary")
-                yield ListView(*[ListItem(Label(s)) for s in self._sheets], id="allowlist")
+                yield ListView(
+                    *[ListItem(Label(s, markup=False)) for s in self._sheets], id="allowlist"
+                )
                 yield Button("Remove selected", id="remove_sheet")
 
                 yield Label("Profile", classes="h")
@@ -146,6 +149,10 @@ class PolicyConsole(App):
         self.policy.on_activity = self._emit_to_feed
         self._log("[dim]policy loaded — edit it, probe it, watch ops here[/dim]")
 
+    def notify(self, message: str, **options: Any) -> None:
+        """Show a notice as typed: most of them quote a path or a sheet id."""
+        super().notify(message, **{"markup": False, **options})
+
     def _emit_to_feed(self, event: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
             self.post_message(ActivityLogged(format_event(event)))
@@ -153,7 +160,7 @@ class PolicyConsole(App):
     @on(ActivityLogged)
     def _write_feed(self, msg: ActivityLogged) -> None:
         mark = "[red]✗ blocked[/red]" if msg.blocked else "[green]✓[/green]"
-        self.query_one("#feed", RichLog).write(f"{mark} {msg.line}")
+        self.query_one("#feed", RichLog).write(f"{mark} {escape(msg.line)}")
 
     def _log(self, line: str) -> None:
         self.query_one("#feed", RichLog).write(line)
@@ -192,7 +199,7 @@ class PolicyConsole(App):
         lv = self.query_one("#allowlist", ListView)
         lv.clear()
         for s in self._sheets:
-            lv.append(ListItem(Label(s)))
+            lv.append(ListItem(Label(s, markup=False)))
 
     @on(Button.Pressed, "#add_sheet")
     def _add_sheet(self) -> None:

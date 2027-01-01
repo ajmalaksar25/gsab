@@ -140,3 +140,24 @@ async def test_app_probe_edit_persist_and_alias_profile(tmp_path):
         await pilot.click("#check")
         await pilot.pause()
         assert aliased.is_running
+
+
+@pytest.mark.parametrize("typed", ["[/x]", "[red]S", "a[b", "\\[/x]"])
+async def test_brackets_are_shown_as_typed(typed):
+    pytest.importorskip("textual")
+    from textual.widgets import Button, Input, RichLog, Switch
+
+    from gsab.tui.app import PolicyConsole
+
+    app = PolicyConsole()
+    async with app.run_test(size=(160, 60), notifications=True) as pilot:
+        for button, box in (("#add_sheet", "#new_sheet"), ("#check", "#probe_sheet")):
+            app.query_one(box, Input).value = typed
+            app.query_one(button, Button).press()
+            await pilot.pause()
+        app.query_one("#allowlist_enabled", Switch).value = True
+        app.query_one("#profile_path", Input).value = typed
+        app.query_one("#load", Button).press()
+        await pilot.pause()
+        assert app.policy.allowed_sheets == [typed]
+        assert typed in app.query_one("#feed", RichLog).lines[-1].text
