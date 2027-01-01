@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import webbrowser
+from functools import partial
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -23,7 +24,7 @@ from gsab import (
     SheetConnection,
     SheetManager,
 )
-from gsab.auth import FULL_SCOPES, open_sheets, resolver
+from gsab.auth import FULL_SCOPES, browser, open_sheets, resolver
 from gsab.cli import app
 from gsab.exceptions import (
     APIError,
@@ -45,7 +46,7 @@ LINK = f"https://docs.google.com/spreadsheets/d/{ID}/edit?gid=7#gid=7"
 def visit(address, paths, pages):
     for path in paths:
         try:
-            with urlopen(address + path) as page:
+            with urlopen(address + path, timeout=10) as page:
                 pages.append((page.status, page.read().decode()))
         except HTTPError as e:
             pages.append((e.code, e.read().decode()))
@@ -65,7 +66,9 @@ def google(tmp_path, monkeypatch):
             if self.answer is not None:
                 back = {"state": query["state"], "scope": query["scope"], **self.answer}
                 paths = (*self.strays, f"?{urlencode(back)}")
-                self.browser = Thread(target=visit, args=(query["redirect_uri"], paths, self.pages))
+                self.browser = Thread(
+                    target=visit, args=(query["redirect_uri"], paths, self.pages), daemon=True
+                )
                 self.browser.start()
             return True
 
@@ -92,6 +95,7 @@ def google(tmp_path, monkeypatch):
 
     fake = Google()
     fake.asked, fake.pages = [], []
+    monkeypatch.setattr(resolver, "authorize", partial(resolver.authorize, timeout_seconds=20))
     monkeypatch.setattr(webbrowser, "get", lambda name=None: fake)
     monkeypatch.setattr(OAuth2Session, "fetch_token", fetch_token)
     monkeypatch.setattr(resolver, "CONFIG_DIR", tmp_path / "config")
@@ -244,14 +248,15 @@ def test_only_googles_answer_to_this_sign_in_ends_the_wait(google):
         "?code=other",
         "?code=other&state=older",
         "?error=x&state=older",
+        "?error=x",
     )
     assert open_sheets(LINK) == [ID]
-    google.browser.join()
+    google.browser.join(10)
     resolver.login()
-    google.browser.join()
-    assert [status for status, _ in google.pages] == [404, 404, 404, 404, 404, 200] * 2
+    google.browser.join(10)
+    assert [status for status, _ in google.pages] == [*[404] * 6, 200] * 2
     assert "still waiting" in google.pages[0][1]
-    assert "close this tab" in google.pages[5][1]
+    assert "close this tab" in google.pages[6][1]
 
 
 def test_an_idle_connection_does_not_hold_up_the_answer(google, monkeypatch):
@@ -266,6 +271,26 @@ def test_an_idle_connection_does_not_hold_up_the_answer(google, monkeypatch):
     monkeypatch.setattr(resolver, "PICKER_SECONDS", 20)
     assert open_sheets(LINK) == [ID]
     opened[0].close()
+
+
+def test_an_answer_counts_when_the_browser_leaves_before_the_page(google, monkeypatch):
+    def gone(self, *args):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(browser._Page, "_show", gone)
+    assert open_sheets(LINK) == [ID]
+
+
+def test_only_this_program_can_use_the_code(google):
+    open_sheets(LINK)
+    resolver.login()
+    assert all(asked["code_challenge_method"] == "S256" for asked in google.asked)
+
+
+def test_a_browser_that_does_not_start_is_reported_at_once(google, monkeypatch):
+    monkeypatch.setattr(google, "open", lambda url, **_: False, raising=False)
+    with pytest.raises(AuthError, match="--no-browser"):
+        open_sheets(LINK, quiet=True)
 
 
 def test_a_machine_without_a_browser_says_what_to_run(google, monkeypatch):

@@ -120,7 +120,7 @@ def signed_in(tmp_path, monkeypatch):
         fetch_token = staticmethod(lambda **_: None)
 
     monkeypatch.setattr(resolver, "authorize", lambda flow, **_: TokenCreds(DEFAULT_SCOPES))
-    monkeypatch.setattr(InstalledAppFlow, "from_client_config", lambda config, scopes: Flow())
+    monkeypatch.setattr(InstalledAppFlow, "from_client_config", lambda config, scopes, **_: Flow())
     monkeypatch.setattr(resolver, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(resolver, "TOKEN_PATH", tmp_path / "config" / "token.json")
     monkeypatch.setattr(resolver, "_keyring", lambda: None)

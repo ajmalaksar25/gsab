@@ -24,6 +24,7 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 - `gsab mcp` keeps its stdin and stdout to itself. A browser it starts could use them and break the connection to the agent.
 - A sign-in made while another program refreshes the old one is no longer overwritten.
 - A browser that asks the sign-in address for something else first, such as an icon, no longer ends the sign-in with a `mismatching_state` error. GSAB waits for Google's answer, and Ctrl+C stops the wait on Windows too.
+- Sign-ins always use PKCE, which makes a stolen code useless to another program. Older versions of `google-auth-oauthlib` left it out.
 - Google's one-time sign-in code stays out of the log. A program that logs at INFO level wrote it to stderr.
 - A broken client-secrets file, or a sign-in file that can't be read or written, gives a clear message instead of a Python traceback.
 - A sign-in on a computer without a browser says to use `--no-browser` instead of ending in a Python traceback.

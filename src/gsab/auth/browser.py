@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import contextlib
 import socket
 import webbrowser
 from http.server import BaseHTTPRequestHandler
+from queue import Empty, SimpleQueue
 from socketserver import ThreadingTCPServer
-from threading import Event, Thread
+from threading import Thread
 from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
 
 from google.oauth2.credentials import Credentials
+
+from ..exceptions.custom_exceptions import AuthError
 
 if TYPE_CHECKING:
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -31,8 +35,9 @@ def authorize(
         url, address.state = flow.authorization_url(**parameters)
         Thread(target=address.serve_forever, args=(0.1,), daemon=True).start()
         try:
-            if open_browser:
-                webbrowser.get().open(url, new=1)
+            opened = open_browser and webbrowser.get().open(url, new=1)
+            if quiet and not opened:
+                raise webbrowser.Error("the browser did not start")
             if not quiet:
                 print(f"Please visit this URL to authorize this application: {url}", flush=True)
             answer = address.wait(timeout_seconds)
@@ -48,8 +53,7 @@ class _LocalAddress(ThreadingTCPServer):
 
     def __init__(self):
         self.state: str | None = None
-        self.answer: str | None = None
-        self._answered = Event()
+        self.answers: SimpleQueue[str] = SimpleQueue()
         super().__init__(("127.0.0.1", 0), _Page)
 
     def server_bind(self) -> None:
@@ -59,36 +63,39 @@ class _LocalAddress(ThreadingTCPServer):
 
     def is_answer(self, path: str) -> bool:
         fields = parse_qs(urlsplit(path).query)
-        state = fields.get("state", [None])[0]
-        if "error" in fields:
-            return state in (self.state, None)
-        return "code" in fields and state == self.state
-
-    def take(self, path: str) -> None:
-        if not self._answered.is_set():
-            self.answer = path
-            self._answered.set()
+        return fields.get("state") == [self.state] and ("code" in fields or "error" in fields)
 
     def wait(self, seconds: float | None) -> str:
         end = None if seconds is None else monotonic() + seconds
-        # Short waits, because Ctrl+C cannot interrupt a long one on Windows.
-        while not self._answered.wait(0.2):
-            if end is not None and monotonic() > end:
-                raise TimeoutError("Google did not answer in time")
-        return self.answer
+        while end is None or monotonic() < end:
+            # Short waits, because Ctrl+C cannot interrupt a long one on Windows.
+            with contextlib.suppress(Empty):
+                return self.answers.get(timeout=0.2)
+        raise AuthError(
+            "Nobody answered in the browser in time. Nothing was saved. If no window opened, "
+            "run it in a terminal with --no-browser."
+        )
 
 
 class _Page(BaseHTTPRequestHandler):
+    timeout = 5
+
     def do_GET(self) -> None:
         answered = self.server.is_answer(self.path)
-        text = (ANSWERED if answered else WAITING).encode()
-        self.send_response(200 if answered else 404)
+        try:
+            self._show(200 if answered else 404, ANSWERED if answered else WAITING)
+        except OSError:
+            self.close_connection = True
+        finally:
+            if answered:
+                self.server.answers.put(self.path)
+
+    def _show(self, status: int, text: str) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(text)))
         self.end_headers()
-        self.wfile.write(text)
-        if answered:
-            self.server.take(self.path)
+        self.wfile.write(text.encode())
 
     def log_message(self, *args) -> None:
         """Print nothing: the address holds the sign-in code."""

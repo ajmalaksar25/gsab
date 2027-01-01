@@ -440,7 +440,7 @@ def _client_config(explicit: str | None = None) -> tuple[dict, bool]:
 
 def _flow(kind, config: dict, scopes: list[str]):
     try:
-        return kind.from_client_config(config, scopes)
+        return kind.from_client_config(config, scopes, autogenerate_code_verifier=True)
     except ValueError as e:
         raise AuthError(
             f"The OAuth client secrets are not usable: {e} "
@@ -458,11 +458,6 @@ def _run_in_browser(flow, **options) -> Credentials:
         raise AuthError(
             "No browser could be opened here. Run it again in a terminal with --no-browser "
             "and open the printed address on this computer."
-        ) from e
-    except TimeoutError as e:
-        raise AuthError(
-            "Nobody answered in the browser in time. Nothing was saved. If no window opened, "
-            "run it in a terminal with --no-browser."
         ) from e
     except AccessDeniedError as e:
         raise AuthError("Sign-in was cancelled in the browser. Nothing was saved.") from e
