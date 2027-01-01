@@ -34,19 +34,17 @@ class _MinuteBudget:
                     self._waiting.remove(ticket)
 
     def _admit(self, ticket: object) -> float:
-        """Start ``ticket`` and return 0, or return the seconds until its turn."""
+        """Start ``ticket`` and return 0, or return the seconds until a slot opens."""
         with self._guard:
             now = monotonic()
             while self._started and self._started[0] + 60 <= now:
                 self._started.popleft()
-            place = len(self._started) + self._waiting.index(ticket)
-            minutes, slot = divmod(place, self.limit)
-            if minutes == 0:
+            if len(self._started) + self._waiting.index(ticket) < self.limit:
                 self._waiting.remove(ticket)
                 self._started.append(now)
                 return 0
-            opened = self._started[slot] if slot < len(self._started) else now
-            return opened + 60 * minutes - now
+            oldest = self._started[0] if self._started else now
+            return oldest + 60 - now
 
 
 class SheetConnection:

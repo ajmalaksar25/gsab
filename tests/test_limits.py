@@ -111,9 +111,9 @@ async def test_cancel_sleeping_and_queued_readers_preserves_arrival_order(clock)
     tasks[2].cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     assert tasks[0].cancelled() and tasks[2].cancelled()
-    assert done == [(0, 0), (2, 120), (4, 240), (5, 300)]
+    assert done == [(0, 0), (2, 60), (4, 120), (5, 180)]
     await read(6)
-    assert clock.now == 360
+    assert clock.now == 240
 
 
 def test_reuse_after_contention_in_another_loop_preserves_budget(clock):
@@ -143,7 +143,7 @@ def test_threads_with_their_own_event_loops_share_one_queue(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", sleep)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(budget.acquire())
-    assert waits == [120]
+    assert waits == [60]
     assert (list(budget._started), len(budget._waiting)) == ([0, 0], 2)
 
 
