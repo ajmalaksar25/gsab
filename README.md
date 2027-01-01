@@ -1,5 +1,7 @@
 # GSAB — Google Sheets as a Backend
 
+<!-- mcp-name: io.github.ajmalaksar25/gsab -->
+
 [![PyPI](https://img.shields.io/pypi/v/gsab.svg)](https://pypi.org/project/gsab/)
 [![Python](https://img.shields.io/pypi/pyversions/gsab.svg)](https://pypi.org/project/gsab/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1b7a4b.svg)](LICENSE.md)
@@ -134,7 +136,7 @@ Each insert adds its own rows, so rows sent at the same time don't overwrite eac
 
 ## Roadmap
 
-**Shipped (v0.14.0):** choosing existing sheets in Google's window · edit-conflict checks · `$or` filters · in-memory connection for tests · auth + CLI · schemas, validation & encryption · async CRUD · upsert + enforced primary keys · type-correct server-side query · **reactive `watch()` (Experimental)** · public sharing (reader/commenter/writer) · **MCP server** (`gsab mcp`, with `--read-only` / `--policy`) · **access control (`AccessPolicy`)** · **access-control TUI** (`gsab tui`, Experimental) · pandas bridge + bulk insert · native in-sheet charts · LLM-friendly errors + retry/backoff · installable agent skills · scaffolding & CSV import · keychain storage · security CI (bandit + pip-audit).
+**Shipped (v0.14.1):** choosing existing sheets in Google's window · edit-conflict checks · `$or` filters · in-memory connection for tests · auth + CLI · schemas, validation & encryption · async CRUD · upsert + enforced primary keys · type-correct server-side query · **reactive `watch()` (Experimental)** · public sharing (reader/commenter/writer) · **MCP server** (`gsab mcp`, with `--read-only` / `--policy`) · **access control (`AccessPolicy`)** · **access-control TUI** (`gsab tui`, Experimental) · pandas bridge + bulk insert · native in-sheet charts · LLM-friendly errors + retry/backoff · installable agent skills · scaffolding & CSV import · keychain storage · security CI (bandit + pip-audit).
 
 **Beta (APIs may change):** shared request budgets and Python joins.
 
