@@ -29,17 +29,10 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
   gradually. We never ship a capability silently.
 - Each release keeps README ↔ site `/#roadmap` ↔ docs/`llms` in sync (see `AGENTS.md`).
 
-## Available in source — unreleased
-
-- **Optimistic concurrency** — `update()` and `delete()` accept `expect` in Python and over MCP.
-  GSAB compares the named cells during its usual read, including edits made by hand.
-  If any match differs, `ConflictError` stops the whole write. Sheets has no conditional
-  write, so a change between the check and the write can still be missed.
-
 ## Available now — Stable
 
 - **Auth**: friction-free `gsab auth login` (minimal `drive.file` scope, no Cloud project);
-  `gsab open` to choose sheets you already have (unreleased);
+  `gsab open` to choose sheets you already have;
   service-account + gcloud for servers. Tokens auto-refresh; a failed/revoked refresh →
   `AuthError`.
 - **Schema as an ORM-lite**: `Schema` + `Field`/`FieldType`, `create_sheet()` = define and
@@ -114,9 +107,13 @@ The JavaScript client is available on npm as [gsab-js](https://www.npmjs.com/pac
   machine-readable JSON for `jq` and scripts. Broader JSON input/stdin import remains planned.
 - **PEP 561 typing** *(Beta)* — the wheel ships `py.typed` and the new public APIs carry
   inline annotations for type checkers.
-- **Shared request budgets** *(Beta, unreleased)* — managers on one `SheetConnection` can
+- **Shared request budgets** *(Beta)* — managers on one `SheetConnection` can
   share separate rolling limits for Sheets reads and writes. Automatic batching remains planned.
-- **Joins in Python** *(Beta, unreleased)* — `join()` combines two lists of rows with an
+- **Edit-conflict checks** *(Beta)* — `update()` and `delete()` accept `expect` in Python and over MCP.
+  GSAB compares the named cells during its usual read, including edits made by hand.
+  If any match differs, `ConflictError` stops the whole write. Sheets has no conditional
+  write, so a change between the check and the write can still be missed.
+- **Joins in Python** *(Beta)* — `join()` combines two lists of rows with an
   inner or left join. Sheets still has no server-side joins or foreign keys.
 
 ## Experimental (shipped early, flagged in docs)

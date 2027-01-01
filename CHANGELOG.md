@@ -5,6 +5,10 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 ## [Unreleased]
 
+## [0.14.0] — 2027-01-01
+
+Use sheets you already have by choosing them in Google's own window, edit-conflict checks, and fixes for sign-in, charts and the settings screen.
+
 ### Added
 - **`gsab open`: use sheets you already have.** Choose them in Google's own file window; GSAB then reaches those and no others. Before, this needed `gsab auth login --full`, which covers every sheet in the account. With a link, the window offers only that sheet.
 - **MCP `open_sheet`.** An agent that is refused a sheet opens the same window for the user and carries on. It returns each sheet's title and tabs. Also available with `--read-only`; `allowed_sheets` still applies.

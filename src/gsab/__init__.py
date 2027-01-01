@@ -1,6 +1,6 @@
 """GSAB — Google Sheets as a Backend."""
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 from .auth import login, logout, resolve_credentials, status
 from .core.connection import SheetConnection
