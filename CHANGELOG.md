@@ -19,6 +19,12 @@ Tagged releases (`vX.Y.Z`) publish to PyPI and create a GitHub Release automatic
 
 - **`gsab auth login`** — pressing Cancel on Google's page, or losing the network on the way back, prints a clear message instead of a Python traceback. The page Google returns to no longer says the sign-in completed when it didn't.
 
+### Changed
+- **`chart(kind="PIE")` takes one `y` field.** More than one raises `ValidationError`; the extra ones were dropped without a word.
+
+### Fixed
+- **Bar and combo charts work.** Google refused every `chart(kind="BAR")` and `chart(kind="COMBO")`. A combo chart draws its first `y` field as columns and the others as lines.
+
 ## [0.13.0] — 2026-12-31
 
 Reads and writes that take less time and memory, and fixes for lost networks, certificates and policy files.

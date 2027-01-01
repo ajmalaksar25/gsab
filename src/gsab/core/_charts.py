@@ -21,6 +21,8 @@ def validate_chart_args(
     y_fields = [y] if isinstance(y, str) else list(y)
     if not y_fields:
         raise ValidationError("chart() needs at least one y field to plot.")
+    if kind == "PIE" and len(y_fields) > 1:
+        raise ValidationError("A PIE chart plots exactly one y field.")
     for name in [x, *y_fields]:
         if name not in field_map:
             raise ValidationError(f"Unknown field '{name}'. Fields: {', '.join(field_map)}.")
@@ -70,9 +72,10 @@ def chart_spec(
             "series": [
                 {
                     "series": {"sourceRange": source_range(sheet_id, rows, index)},
-                    "targetAxis": "LEFT_AXIS",
+                    "targetAxis": "BOTTOM_AXIS" if kind == "BAR" else "LEFT_AXIS",
+                    **({"type": "LINE" if position else "COLUMN"} if kind == "COMBO" else {}),
                 }
-                for index in y_indices
+                for position, index in enumerate(y_indices)
             ],
         },
     }

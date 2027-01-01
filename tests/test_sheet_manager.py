@@ -283,6 +283,8 @@ async def test_chart_builds_wide_series_counts_real_extent_and_validates_input()
     db = SheetManager(conn, wide_schema(), sheet_id="SHEET")
     with pytest.raises(ValidationError):
         await db.chart(x="c0", y=[], kind="PIE")
+    with pytest.raises(ValidationError, match="exactly one"):
+        await db.chart(x="c0", y=["c1", "c2"], kind="PIE")
     with pytest.raises(ValidationError):
         await db.chart(x="c0", y="missing")
     with pytest.raises(ValidationError):
@@ -299,6 +301,23 @@ async def test_chart_builds_wide_series_counts_real_extent_and_validates_input()
         28,
         3,
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "axis", "types"),
+    [
+        ("bar", "BOTTOM_AXIS", [None, None]),
+        ("combo", "LEFT_AXIS", ["COLUMN", "LINE"]),
+        ("area", "LEFT_AXIS", [None, None]),
+    ],
+)
+async def test_chart_series_carry_the_axis_and_type_google_requires(kind, axis, types):
+    reply = {"replies": [{"addChart": {"chart": {"chartId": 1}}}]}
+    db, conn = manager([["id", "name", "age"], [1, "Ann", 3]], full_schema(), batch_reply=reply)
+    await db.chart(x="name", y=["id", "age"], kind=kind)
+    chart = conn.batched[-1]["requests"][0]["addChart"]["chart"]["spec"]["basicChart"]
+    assert [series["targetAxis"] for series in chart["series"]] == [axis, axis]
+    assert [series.get("type") for series in chart["series"]] == types
 
 
 async def test_chart_uses_the_live_position_of_a_moved_column():
