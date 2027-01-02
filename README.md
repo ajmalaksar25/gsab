@@ -75,7 +75,7 @@ Open the printed link to see the rows. Use the Share button in Google Sheets to 
 ## For AI agents
 
 - **Writing code with GSAB:** run `gsab skill install`, or read [llms.txt](https://gsab.ajmalaksar.com/llms.txt). Every docs page is also Markdown, such as [crud.md](https://gsab.ajmalaksar.com/docs/crud.md).
-- **Working in your sheets:** run `pip install "gsab[mcp]"`, then point Claude Code, Codex, Cursor or another MCP client at `gsab mcp` ([setup](https://gsab.ajmalaksar.com/docs/mcp)).
+- **Working in your sheets:** run `pip install "gsab[mcp]"`, then point Claude Code, Codex, Cursor or another MCP client at `gsab mcp` ([setup](https://gsab.ajmalaksar.com/docs/mcp)). [Glama](https://glama.ai/mcp/servers/ajmalaksar25/gsab) lists every tool.
 
 ## When not to use it
 
